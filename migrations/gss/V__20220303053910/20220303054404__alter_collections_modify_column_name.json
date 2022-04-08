@@ -1,4 +1,0 @@
-{
-  "table": "collections",
-  "change": "CHANGE name name VARCHAR(32) COLLATE 'utf8_unicode_ci'"
-}

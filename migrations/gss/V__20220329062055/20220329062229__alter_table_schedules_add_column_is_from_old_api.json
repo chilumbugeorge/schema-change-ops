@@ -1,4 +1,0 @@
-{
-  "table": "schedules",
-  "change": "ADD COLUMN is_from_old_api BIT(1) DEFAULT 1"
-}

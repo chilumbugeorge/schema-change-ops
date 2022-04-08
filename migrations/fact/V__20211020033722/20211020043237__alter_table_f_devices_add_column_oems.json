@@ -1,4 +1,0 @@
-{
-  "table": "f_devices",
-  "change": "drop index index_f_devices_on_batch_id"
-}

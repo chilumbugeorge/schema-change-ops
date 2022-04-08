@@ -1,4 +1,0 @@
-{
-  "table": "f_devices",
-  "change": "drop index index_on_pushed_to_ads_dev"
-}

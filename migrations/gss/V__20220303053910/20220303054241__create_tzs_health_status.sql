@@ -1,6 +1,0 @@
-CREATE TABLE tzs_health_status (
-id int(10) unsigned NOT NULL AUTO_INCREMENT,
-last_executed_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-health_details_id int(11) DEFAULT NULL,
-PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

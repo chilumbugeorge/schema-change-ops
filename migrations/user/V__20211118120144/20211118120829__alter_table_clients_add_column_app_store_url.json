@@ -1,4 +1,0 @@
-{
-  "table": "clients",
-  "change": "ADD app_store_url varchar(255)"
-}

@@ -1,4 +1,0 @@
-{
-  "table": "sso_providers",
-  "change": "add index index_sso_providers_on_domains(domains)"
-}

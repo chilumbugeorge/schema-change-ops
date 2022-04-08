@@ -1,4 +1,0 @@
-{
-  "table": "clients",
-  "change": "add column sso_callback_url varchar(255) default null"
-}

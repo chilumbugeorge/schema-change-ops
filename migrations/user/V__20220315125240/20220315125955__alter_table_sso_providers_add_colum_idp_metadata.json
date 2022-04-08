@@ -1,0 +1,4 @@
+{
+  "table": "sso_providers",
+  "change": "add column idp_metadata longtext default null"
+}

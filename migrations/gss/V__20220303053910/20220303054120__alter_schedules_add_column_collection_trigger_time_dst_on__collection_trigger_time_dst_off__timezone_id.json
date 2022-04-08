@@ -1,0 +1,4 @@
+{
+  "table": "schedules",
+  "change": "add column collection_trigger_time_dst_on time not null default '00:00:00',add column collection_trigger_time_dst_off time not null default '00:00:00', add column timezone_id varchar(36) not null default ''"
+}

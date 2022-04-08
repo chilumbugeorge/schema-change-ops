@@ -1,0 +1,4 @@
+{
+  "table": "firebase_configurations",
+  "change": "ADD column `isi` int(11) DEFAULT NULL"
+}

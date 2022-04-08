@@ -1,0 +1,4 @@
+{
+  "table": "sso_providers",
+  "change": "add column domains varchar(1024) default null"
+}

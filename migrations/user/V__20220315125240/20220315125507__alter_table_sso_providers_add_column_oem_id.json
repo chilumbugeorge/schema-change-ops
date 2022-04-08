@@ -1,0 +1,4 @@
+{
+  "table": "sso_providers",
+  "change": "add column oem_id int default null"
+}

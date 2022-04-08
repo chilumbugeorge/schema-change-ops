@@ -1,0 +1,4 @@
+{
+  "table": "sso_providers",
+  "change": "add column type varchar(255) default 'Oauth2SsoProvider'"
+}

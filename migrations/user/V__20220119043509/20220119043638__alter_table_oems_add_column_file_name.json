@@ -1,0 +1,4 @@
+{
+  "table": "oems",
+  "change": "add column file_name varchar(255) DEFAULT NULL"
+}

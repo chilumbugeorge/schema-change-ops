@@ -1,0 +1,4 @@
+{
+  "table": "oems",
+  "change": "ADD logo mediumblob"
+}

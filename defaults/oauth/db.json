@@ -1,0 +1,4 @@
+{
+  "database": "oauth_prod",
+  "host": "oauth-usdv-db.cobodw8no5wx.us-east-1.rds.amazonaws.com"
+}

@@ -1,0 +1,4 @@
+{
+  "database": "ota_db",
+  "host": "ota-uaedv-db.mysql.database.azure.com"
+}

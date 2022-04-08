@@ -1,0 +1,4 @@
+{
+  "database": "feed_prod",
+  "host": "feed-usdv-db.cobodw8no5wx.us-east-1.rds.amazonaws.com"
+}

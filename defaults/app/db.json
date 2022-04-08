@@ -1,0 +1,4 @@
+{
+  "database": "app_prod",
+  "host": "app-usdv-db.cobodw8no5wx.us-east-1.rds.amazonaws.com"
+}

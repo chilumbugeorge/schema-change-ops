@@ -1,4 +1,0 @@
-{
-  "table": "templates",
-  "change": "add column connection_priority varchar(50)"
-}

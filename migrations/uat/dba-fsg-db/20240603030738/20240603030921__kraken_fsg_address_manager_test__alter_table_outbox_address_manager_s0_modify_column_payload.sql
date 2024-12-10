@@ -1,0 +1,1 @@
+ALTER TABLE kraken_fsg_address_manager_test.outbox_address_manager_s0 MODIFY COLUMN payload MEDIUMBLOB;

@@ -2,11 +2,6 @@
 
 set -e
 
-# ANSI escape codes for color
-YELLOW=$'\e[93m'
-BLACK=$'\e[1;33m'
-RESET=$'\e[0m'
-
 SOURCE=${BASH_SOURCE[0]}
 while [ -L "$SOURCE" ]; do
   DIR=$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )
@@ -15,20 +10,9 @@ while [ -L "$SOURCE" ]; do
 done
 BASEDIR=$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )
 
+[ "$EDITOR" != "" ] && vi=$EDITOR || vi="vi"
 
-# Change terminal text color to yellow if env is PROD
-function terminal_env_colors() {
-  db_env="$1"
-  printf "${BLACK}"
-
-  if [ "$db_env" == "prod" ]; then
-      printf "${YELLOW}"
-  else
-      printf "${RESET}"
-  fi
-}
-
-cmd_options=("create new migration" "list existing migrations" "edit existing migration" "view existing migration" "delete existing migration" "list pending migrations" "execute existing migration")
+cmd_options=("create new migration [**Devs**]" "list existing migrations" "edit existing migration" "view existing migration" "delete existing migration" "list pending migrations" "execute existing migration [DBA]" "copy migration to PROD")
 ddl_options=("create database(s)" "create table(s)" "alter table(s)" "drop table(s)" "rename table(s)" "insert data" "update data" "delete data" "create user(s)" "combination of above (some or all)")
 namespace_options=("dba-amm-db" "dba-auth-db" "dba-aws-replicas-db" "dba-fsg-db" "dba-historical-trades-db" "dba-internal-db" "dba-kdbatest-db" "dba-main-db" "dba-nft-db" "dba-odin-db" "dba-ref-db" "dba-shard-db" "dba-sloexps-db" "dba-tepp-db" "dba-toki-db" "dba-trades-db" "dba-tt-db" "dba-zeus-db")
 
@@ -63,6 +47,13 @@ echo -e "====================================================================\n"
 
 # Choose DBA env
 choose_environment() {
+    if  [ "$NOMAD_NAMESPACE" = "dba-tools-db" ]
+    then
+            env=$(echo $NOMAD_META_ENVIRONMENT | cut -d"-" -f 2)
+            echo "Environment auto-detected: ${env^^}"
+            echo
+            return
+    fi
     while true; do
         read -p "Please enter 1 for PROD, or 2 for UAT: " choice
         if [[ -z "$choice" ]]; then
@@ -111,6 +102,9 @@ cmd_choice() {
             ;;
         7)
             cmd="migrate"
+            ;;
+        8)
+            cmd="copy"
             ;;
         *)
             echo "Invalid choice, please select appropriate number from the above list between 1 and ${#ddl_options[@]}."
@@ -230,17 +224,17 @@ update_mysql_access_cmd() {
     U=$1
     H=$2
     P=$3
-    DB=$4
-    migfile=$5
+    #DB=$4
+    migfile=$4
     if grep -qi "create database" "$migfile"; then
-        mysql_login=$(mysql -u${U} -h ${H} -p${P} < $migfile) || { echo "You have sql syntax error in your migration"; exit 1; }
-        mysql -u${user} -p${P} -h${host} ${DB} < $BASEDIR/templates/schema_changelog.sql
-        mysql -u${user} -p${P} -h${host} ${DB} < $BASEDIR/templates/ptc-dsn.sql
+        #mysql_login=$(mysql -u${U} -h ${H} -p${P} < $migfile) || { echo "You have sql syntax error in your migration"; exit 1; }
+        mysql -u${user} -p${P} -h${host} < $BASEDIR/templates/ptc-dsn.sql
+        mysql -u${user} -p${P} -h${host} < $BASEDIR/templates/schema_changelog.sql
     else
         echo "Database: $DB"	    
         #mysql_login=$(mysql -u${U} -h ${H} -p${P} $DB < $migfile) || { echo "You have sql syntax error in your migration"; exit 1; }
-        mysql -u${user} -p${P} -h${host} $DB < $BASEDIR/templates/schema_changelog.sql
-        mysql -u${user} -p${P} -h${host} $DB < $BASEDIR/templates/ptc-dsn.sql
+        mysql -u${user} -p${P} -h${host} < $BASEDIR/templates/schema_changelog.sql
+        mysql -u${user} -p${P} -h${host} < $BASEDIR/templates/ptc-dsn.sql
     fi
 }
 
@@ -274,12 +268,29 @@ check_ddl_keywords() {
 # Get table name and table change info for pt-osc
 get_ptosc_migration_info() {
     local migration_file=$1
-    local search_table=$2
+    local table_name=''
+    local change_info=''
+    
+    while IFS= read -r line; do
+        if echo "$line" | grep -iq "ALTER TABLE"; then
+	    table_name=$(echo "$line" | grep -ioP '(?<=ALTER TABLE `)[^`]+|(?<=ALTER TABLE )\S+')
+	    change_info=$(echo "$line" | grep -oP "(?<=${table_name} ).*")
+        fi
+    done < $migration_file
+    echo "$table_name|$change_info"
+}
 
-    local table_name=$(grep -ioP "${search_table}\s+\K\w+" "$migration_file" | head -n 1)
-    local alter_stmt=$(grep -oP "(?<=${table_name}).*" "$migration_file")
-
-    echo "$table_name|$alter_stmt"
+# Function to check if migration file exists
+check_migfile_exists() {
+    local migfile="$1"
+    local env=$2
+    if [[ -e "$migfile" ]]; then
+        return 0
+    else
+        echo "Environment = $env"
+        echo "Given migration file not found in $env. Either the migration does not exist at all, or you are in the wrong environment"
+        repeat_process
+    fi
 }
 
 # Function to check if input is prefixed with INFDBA-
@@ -317,6 +328,33 @@ process_infdba_input() {
     done
 }
 
+# format alter statements in consecutive lines into a single line
+format_alter_stmts(){
+    migration_file=$1
+    alter_line=""
+    in_alter=0
+
+    while IFS= read -r line; do
+        if echo "$line" | grep -qi "ALTER"; then
+            if [ $in_alter -eq 0 ]; then
+                alter_line="$line"
+                in_alter=1
+            else
+                alter_line="$alter_line $line"
+            fi
+        elif [[ "$line" =~ ";" ]] && [ $in_alter -eq 1 ]; then
+            alter_line="$alter_line $line"
+            echo "$alter_line" 
+            in_alter=0 # Reset for next ALTER statement
+            alter_line="" 
+        elif [ $in_alter -eq 1 ]; then
+            alter_line="$alter_line $line"
+        else
+            echo "$line"
+        fi
+    done < $migration_file > ${migration_file}.tmp && mv ${migration_file}.tmp $migration_file
+}
+
 choose_environment
 
 base_migrationsdir="$BASEDIR/migrations"
@@ -327,6 +365,8 @@ repeat_process(){
     read -p "Do you want to perform another transaction? (yes/no): " choice
     if [ "$choice" = "yes" ] || [ "$choice" = "y" ]; then
         choose_environment
+        envdir="$base_migrationsdir/$env"
+        echo "ENVIRONMENT = $env"
 	start_self_guide_process
     else
         echo "Good bye"
@@ -335,22 +375,37 @@ repeat_process(){
 }
 
 get_infdba(){
+    file_acess=$1	
     process_infdba_input
     infdbadir=$(find "$envdir" -type d -name "$infdba" 2>/dev/null)
     versiondir=$(basename "$infdbadir")
     if [ -n "$infdbadir" ]; then
         if [ -z "$(ls -A $infdbadir)" ]; then
             echo "No migrations found for $infdba"
-	    exit 1
+	    repeat_process
 	else
-            echo -e "Listing migration files for $infdba:\n"
-            ls -1 "$infdbadir"
-            #repeat_process
+            file_count=$(find $infdbadir -maxdepth 1 -type f | wc -l)
+            
+            if [ "$file_count" -eq 1 ] && [ "$file_acess" == "edit" ]; then
+                $vi $infdbadir/*
+		repeat_process
+            elif [ "$file_count" -eq 1 ] && [ "$file_acess" == "view" ]; then
+                cat $infdbadir/*
+		repeat_process
+            elif [ "$file_count" -eq 1 ] && [ "$file_acess" == "delete" ]; then
+                rm -rf $infdbadir &&
+		echo "Migration dir $infdba have been deleted together with all its existing migrations"	
+		repeat_process
+	    else
+		echo "Listing migration files for $infdba:"    
+	        ls -1 "$infdbadir"	    
+                #repeat_process
+            fi		
         fi
     else
         echo "Migration directory $infdba not found in $envdir."
         echo "Make sure the $infdba was previously created for $env, "
-	#exit 1
+	repeat_process
     fi
 }
 
@@ -358,62 +413,184 @@ update_schema_change(){
     local migration_file=$1
     if grep -qi "create database" "$migration_file"; then
         if grep -qi "create database if not exists" "$migration_file"; then
-            break
+            :
         else
-            sed -i 's/create database/create database if not exists/Ig' $migration_file
+            newstr="CREATE DATABASE IF NOT EXISTS"
+            while IFS= read -r line; do
+               #echo "${line//CREATE DATABASE/$newstr}" || echo "${line//create database/$newstr}"
+		if echo "$line" | grep -q "CREATE DATABASE"; then
+	            echo "${line//CREATE DATABASE/$newstr}"		 
+                else
+	            echo "${line//create database/$newstr}"
+                fi
+            done < $migration_file > ${migration_file}.tmp && mv ${migration_file}.tmp $migration_file
         fi
     fi
 
     if grep -qi "create table" "$migration_file"; then
         if grep -qi "create table if not exists" "$migration_file"; then
-            break
+            :
         else
-            sed -i 's/create table/create table if not exists/Ig' $migration_file
+            newstr="CREATE TABLE IF NOT EXISTS"
+            while IFS= read -r line; do
+                #echo "${line//CREATE TABLE/$newstr}" || echo "${line//create table/$newstr}"   
+		if echo "$line" | grep -q "CREATE TABLE"; then
+	            echo "${line//CREATE TABLE/$newstr}"		 
+                else
+	            echo "${line//create table/$newstr}"
+                fi
+            done < $migration_file > ${migration_file}.tmp && mv ${migration_file}.tmp $migration_file
         fi
     fi
 
     if grep -qi "create index" "$migration_file"; then
         if grep -qi "create index if not exists" "$migration_file"; then
-            break
+            :
         else
-            sed -i 's/create index/create index if not exists/Ig' $migration_file
+            newstr="CREATE INDEX IF NOT EXISTS"
+            while IFS= read -r line; do
+               #echo "${line//CREATE INDEX/$newstr}" || echo "${line//create index/$newstr}"
+		if echo "$line" | grep -q "CREATE INDEX"; then
+	            echo "${line//CREATE INDEX/$newstr}"		 
+                else
+	            echo "${line//create index/$newstr}"
+                fi
+            done < $migration_file > ${migration_file}.tmp && mv ${migration_file}.tmp $migration_file
         fi
     fi
 
     if grep -qi "drop database" "$migration_file"; then
         if grep -qi "drop database if exists" "$migration_file"; then
-            break
+            :
         else
-            sed -i 's/drop database/drop database if exists/Ig' $migration_file
+            newstr="DROP DATABASE IF EXISTS"
+            while IFS= read -r line; do
+               #echo "${line//DROP DATABASE/$newstr}" || echo "${line//drop database/$newstr}"
+		if echo "$line" | grep -q "DROP DATABASE"; then
+	            echo "${line//DROP DATABASE/$newstr}"		 
+                else
+	            echo "${line//drop database/$newstr}"
+                fi
+            done < $migration_file > ${migration_file}.tmp && mv ${migration_file}.tmp $migration_file
         fi
     fi
 
     if grep -qi "drop table" "$migration_file"; then
         if grep -qi "drop table if exists" "$migration_file"; then
-            break
+            :
         else
-            sed -i 's/drop table/drop table if exists/Ig' $migration_file
+            newstr="DROP TABLE IF EXISTS"
+            while IFS= read -r line; do
+               #echo "${line//DROP TABLE/$newstr}" || echo "${line//drop table/$newstr}"
+		if echo "$line" | grep -q "DROP TABLE"; then
+	            echo "${line//DROP TABLE/$newstr}"		 
+                else
+	            echo "${line//drop table/$newstr}"
+                fi
+            done < $migration_file > ${migration_file}.tmp && mv ${migration_file}.tmp $migration_file
         fi
     fi
 
     if grep -qi "alter table" "$migration_file"; then
         if grep -qi "add column if not exists" "$migration_file"; then
-            break
+            :
         else
-            sed -i 's/add column/add column if not exists/Ig' $migration_file
+            newstr="ADD COLUMN IF NOT EXISTS"
+            while IFS= read -r line; do
+              # echo "${line//ADD COLUMN/$newstr}" || echo "${line//add column/$newstr}"
+		if echo "$line" | grep -q "ADD COLUMN"; then
+	            echo "${line//ADD COLUMN/$newstr}"		 
+                else
+	            echo "${line//add column/$newstr}"
+                fi
+            done < $migration_file > ${migration_file}.tmp && mv ${migration_file}.tmp $migration_file
         fi
 
         if grep -qi "drop column if exists" "$migration_file"; then
-            break
+            :
         else
-            sed -i 's/drop column/drop column if exists/Ig' $migration_file
-       fi
+            newstr="DROP COLUMN IF EXISTS"
+            while IFS= read -r line; do
+               #echo "${line//DROP COLUMN/$newstr}" || echo "${line//drop column/$newstr}"
+		if echo "$line" | grep -q "DROP COLUMN"; then
+	            echo "${line//DROP COLUMN/$newstr}"		 
+                else
+	            echo "${line//drop column/$newstr}"
+                fi
+            done < $migration_file > ${migration_file}.tmp && mv ${migration_file}.tmp $migration_file
+        fi
+
+        if grep -qi "modify column if exists" "$migration_file"; then
+            :
+        else
+            newstr="MODIFY COLUMN IF EXISTS"
+            while IFS= read -r line; do
+               #echo "${line//MODIFY COLUMN/$newstr}" || echo "${line//drop column/$newstr}"
+		if echo "$line" | grep -q "MODIFY COLUMN"; then
+	            echo "${line//MODIFY COLUMN/$newstr}"		 
+                else
+	            echo "${line//modify column/$newstr}"
+                fi
+            done < $migration_file > ${migration_file}.tmp && mv ${migration_file}.tmp $migration_file
+        fi
+
+        if grep -qi "change column if exists" "$migration_file"; then
+            :
+        else
+            newstr="CHANGE COLUMN IF EXISTS"
+            while IFS= read -r line; do
+               #echo "${line//CHANGE COLUMN/$newstr}" || echo "${line//drop column/$newstr}"
+		if echo "$line" | grep -q "CHANGE COLUMN"; then
+	            echo "${line//CHANGE COLUMN/$newstr}"		 
+                else
+	            echo "${line//change column/$newstr}"
+                fi
+            done < $migration_file > ${migration_file}.tmp && mv ${migration_file}.tmp $migration_file
+        fi
+        if grep -qi "add index if not exists" "$migration_file"; then
+            :
+        else
+            newstr="ADD INDEX IF NOT EXISTS"
+            while IFS= read -r line; do
+               #echo "${line//ADD INDEX/$newstr}" || echo "${line//add index/$newstr}"
+		if echo "$line" | grep -q "ADD INDEX"; then
+	            echo "${line//ADD INDEX/$newstr}"		 
+                else
+	            echo "${line//add index/$newstr}"
+                fi
+            done < $migration_file > ${migration_file}.tmp && mv ${migration_file}.tmp $migration_file
+        fi
+
+        if grep -qi "drop index if exists" "$migration_file"; then
+            :
+        else
+            newstr="DROP INDEX IF EXISTS"
+            while IFS= read -r line; do
+               #echo "${line//DROP INDEX/$newstr}" || echo "${line//drop index/$newstr}"
+		if echo "$line" | grep -q "DROP INDEX"; then
+	            echo "${line//DROP INDEX/$newstr}"		 
+                else
+	            echo "${line//drop index/$newstr}"
+                fi
+            done < $migration_file > ${migration_file}.tmp && mv ${migration_file}.tmp $migration_file
+        fi
     fi
+}
+
+prod_schema_name_cleanup(){
+    migdir=$1
+    find $migdir -type f -exec bash -c '
+    for migfile; do
+        while IFS= read -r line; do
+            echo "${line//_test/}" >> "$migfile.tmp"
+        done < "$migfile"
+        mv "$migfile.tmp" "$migfile"
+    done
+    ' bash {} +
 }
 
 start_self_guide_process() {
 if [ "$env" == "uat" ] || [ "$env" == "prod" ]; then
-    #terminal_env_colors "$env"
 
     show_cmd_menu
     while true; do
@@ -469,10 +646,14 @@ if [ "$env" == "uat" ] || [ "$env" == "prod" ]; then
             touch $infdbadir/$migration_file &&
             echo "-- Add your migration sql commands below. Make sure all table migrations below belong to the same DB schema" >> $infdbadir/$migration_file
             echo "-- DO NOT include database names e.g, kraken_trade_test.closed_oders when making table changes. Table name is enough" >> $infdbadir/$migration_file
-            vi $infdbadir/$migration_file &&
+	    echo "CREATE DATABASE IF NOT EXISTS ${database} ;"  >> $infdbadir/$migration_file 
+	    echo "USE ${database} ;"  >> $infdbadir/$migration_file 
+            $vi $infdbadir/$migration_file &&
             update_schema_change "$infdbadir/$migration_file"
             echo "Migration has been created. $migration_file"
-            echo -e "*COPY* the info below and add it in your MR & $infdba for the dba team to review and approve this migration:\n"
+            echo "****************************************"
+            echo -e "*COPY* THE INFO BELOW AND ADD IN YOUR MR"
+            echo "****************************************"
 	    echo "Environment: $env"
             echo "DB Cluster: $namespace"
             echo "DB Schema : $database"
@@ -483,26 +664,26 @@ if [ "$env" == "uat" ] || [ "$env" == "prod" ]; then
             echo "Feel free to get in touch with the DBA team for advice/assistance through another Slack channel at #cie-dba-external "
 	    repeat_process
         elif [ "$cmd" == "edit" ]; then
-	    get_infdba	
+	    get_infdba "edit"
             while true; do
 	        read -p "Copy and enter the *.sql migration file to edit from the list above : " migration
 	        migration_file=$(find "$envdir" -type f -name "$migration")
                 if [ -n "$migration_file" ]; then
-	            vi $migration_file
-		    repeat_process	        	    
+	            $vi $migration_file
+                    repeat_process	        	    
 	        else
-			echo "Migration file $migration not found. Make sure you entered the correct $env migration file from the list above."
+            	    echo "Migration file $migration not found. Make sure you entered the correct $env migration file from the list above."
                 fi		
             done		
         elif [ "$cmd" == "view" ]; then
-	    get_infdba	
+	    get_infdba "view"
             while true; do
 	        read -p "Copy and enter the *.sql migration file to view from the list above: " migration
 	        migration_file=$(find "$envdir" -type f -name "$migration")
  
                 if [ -n "$migration_file" ]; then
 	            cat $migration_file
-		    repeat_process
+     	    	    repeat_process
 	        else
 	            echo "Migration file $migration not found. Make sure you entered the correct $env migration file from the list above."
                 fi		
@@ -511,41 +692,47 @@ if [ "$env" == "uat" ] || [ "$env" == "prod" ]; then
 	    #read -p "Enter INFDBA for this migration e.g., INFDBA-XXXX: " infdba
 	    get_infdba	
             repeat_process
-        elif [ "$cmd" == "delete" ]; then
-            echo -e "\n========================================================"
-            echo " You can delete entire infdba version folder e.g., INFDBA-XXXX"
-            echo " Or you can delete individual *.sql migration found in the MR"
-            echo -e "==========================================================\n"
-            
-	    get_infdba	
-	    while true; do
-	        read -p "Enter INFDBA-XXXX to delete all the files listed above, or enter the *.sql from the list above to delete: " migration
-	        migration_file=$(find "$envdir" -type f -name "$migration")
-	        infdbadir=$(find "$envdir" -type d -name "$migration")
-
-                if [ -n "$migration_file" ]; then
-                    read -p "Are you sure you want to delete this migration file? (yes/no): " choice
-                    if [ "$choice" = "yes" ] || [ "$choice" = "y" ]; then
-                        rm $migration_file && 
-                        echo "Migration file $migration has been deleted"
-		        repeat_process
+        elif [ "$cmd" == "copy" ]; then
+            if [ "$env" == "prod" ]; then
+                echo "You can only run his command from UAT, so please pick UAT as environment"
+                repeat_process
+            else
+                while true; do
+	            read -p "Enter INFDBA to copy from UAT to PROD e.g., INFDBA-XXXX: " infdba
+	            infdba_dir=$(find "$envdir" -type d -name "$infdba")
+                    if [ -n "$infdba_dir" ]; then
+                        prod_copy=$(echo $infdba_dir | sed 's/uat/prod/')
+                        if [ -d "$prod_copy" ]; then
+                            echo "PROD copy of this migration folder already exists"
+                            repeat_process
+                        else
+                            cp -a "$infdba_dir" "$prod_copy"
+                            for file in ${prod_copy}/*_test*; do mv "$file" "${file//_test/}"; done
+                            prod_schema_name_cleanup "${prod_copy}"
+	                    echo "New prod copy: ${prod_copy}"
+                            ls -1 "${prod_copy}"
+                            #echo "SORRY. THIS FEATURE IS NOT READY YET AND STILL BEING TESTED :("
+                            repeat_process	        	    
+                        fi
 	            else
-		        echo "Migration file $migration was not deleted. Delete Cancelled"
-		        repeat_process
-	            fi	     
-                elif [ -n "$infdbadir" ]; then 
-		    read -p "Are you sure you want to delete this migration folder? (yes/no): " choice
-                    if [ "$choice" = "yes" ] || [ "$choice" = "y" ]; then
-                        rm -rf $infdbadir &&
-                        echo "Migration on folder $migration has been deleted:"
-		        repeat_process
-                    else
-                        echo "INFDBA version folder $infdba was not deleted. Delete Cancelled"
-		    fi   
-                else
-                    echo "Sorry, entered migration was not found in $env."
-                fi	
-            done	    
+            	        echo "INFDBA $infdba not found in UAT. You can only run his command from UAT"
+                    fi		
+                done		
+            fi
+        elif [ "$cmd" == "delete" ]; then
+	    get_infdba	"delete"
+            while true; do
+	        read -p "Copy and enter the *.sql migration file to delete from the list above: " migration
+	        migration_file=$(find "$envdir" -type f -name "$migration")
+ 
+                if [ -n "$migration_file" ]; then
+	            rm $migration_file &&
+	            echo "Migration file $migration has been deleted"		    
+     	    	    repeat_process
+	        else
+	            echo "Migration file $migration not found. Make sure you entered the correct $env migration file from the list above."
+                fi		
+	    done	
         elif [ "$cmd" == "pending" ]; then
 	    while true; do
                 read -p "Enter dba $env username: " user
@@ -626,33 +813,6 @@ if [ "$env" == "uat" ] || [ "$env" == "prod" ]; then
 	    done    	    
 
 	    while true; do
-                read -p "Enter $env db hostname: " host
-	        if [ -n "$host" ]; then
-		    break
-	        else
-	            echo "Input cannot be empty. Please try again"
-		fi
-	    done	
-
-	    while true; do
-                read -p "Enter $env db schema name: " db
-	        if [ -n "$db" ]; then
-		    break
-	        else
-	            echo "Input cannot be empty. Please try again"
-		fi
-	    done	
-
-	    while true; do
-                read -p "Enter $env INFDBA e.g., INFDBA-XXXX: " infdba
-	        if [ -n "$infdba" ]; then
-		    break
-	        else
-	            echo "Input cannot be empty. Please try again"
-		fi
-	    done	
-
-	    while true; do
                 read -p "Enter the *.sql migration file (Included in MR): " migration
 	        if [ -n "$migration" ]; then
 		    break
@@ -665,32 +825,57 @@ if [ "$env" == "uat" ] || [ "$env" == "prod" ]; then
             echo
             P=$PASSWD
 
-            if [ -n "$user" ] && [ -n "$host" ] && [ -n "$db" ] && [ -n "$P" ]; then
+	    migration_file=$(find "$envdir" -type f -name "$migration") 
+            
+            # check with function below if the migration file
+            check_migfile_exists "$migration_file" "$env"
+
+            db_namespace=$(echo $migration_file | grep -o 'dba-[^-]*-db')     
+            db_cluster=$(echo $db_namespace | awk -F'-' '{print $2}')
+ 
+            if [[ $env == "uat" ]]; then
+                host="master.mariadb-proxy-${db_cluster}-dba-proxies-db.service.consul-${env}"
+                slave="slave.mariadb-proxy-${db_cluster}-dba-proxies-db.service.consul-${env}"
+            else
+               host="master.mariadb-proxy-${db_cluster}-dba-proxies-db.service.consul"
+               slave="slave.mariadb-proxy-${db_cluster}-dba-proxies-db.service.consul"
+            fi
+
+	    db="${migration#*__}"
+            db="${db%%__*}"
+
+            echo "deploying to ${host} ..."
+
+            if [ -n "$user" ] && [ -n "$host" ] && [ -n "$P" ]; then
                 if mysql -u"${user}" -p"${P}" -h"${host}" -e "use mysql;" 2>/dev/null; then
                     query="SHOW VARIABLES LIKE 'read_only';"
                     read_only_status=$(mysql -u${user} -p${P} -h${host} -e "$query" 2>/dev/null | grep -i 'read_only' | awk '{print $2}')
                     if [ "$read_only_status" == "OFF" ]; then
-			migration_file=$(find "$envdir" -type f -name "$migration") 
+
+			infdba=$(basename "$(echo "$migration_file" | grep -o 'INFDBA[^/]*')")
 
 	                # search migration file for ddl commands
 			ddl_keywords=("create database" "create table" "alter table" "drop table" "rename table")
 			ddlcmd=$(check_ddl_keywords "$migration_file" "${ddl_keywords[@]}" | xargs)
                         if grep -qi "alter table" "$migration_file"; then
-                            read -p "You are about to execute using straight ALTER, do you want to continue? (yes/no): " choice 
+                            read -p "Enter [yes] to run direct ALTER, or [no] to run with pt-osc (yes/no): " choice 
                             if [ "$choice" = "yes" ] || [ "$choice" = "y" ]; then
-				update_mysql_access_cmd "$user" "$host" "$P" "$db" "$migration_file"
-				mysql_login=$(mysql -u${user} -h ${host} -p${P} $db < $migration_file) || { echo "You have sql syntax error in your migration"; exit 1; }
-                                query="INSERT INTO SCHEMA_CHANGELOG VALUES(null,'$infdba','${user}','$txn_status','$ddlcmd','$migration',NOW());"
-                                mysql -u${user} -h${host} -p${P} ${db} -e "${query}" || { echo "You have sql syntax error in your migration"; exit 1; }
+				update_mysql_access_cmd "$user" "$host" "$P" "$migration_file"
+				mysql_login=$(mysql -u${user} -h ${host} -p${P} < $migration_file) || { echo "You have sql syntax error in your migration"; exit 1; }
+                                query="INSERT INTO SCHEMA_CHANGELOG VALUES(null,'$infdba','$db','${user}','$txn_status','$ddlcmd','$migration',NOW());"
+                                mysql -u${user} -h${host} -p${P} percona -e "${query}" || { echo "You have sql syntax error in your migration"; exit 1; }
                                 echo "Schema change migration $migration has been deployed"
                                 repeat_process
                             else
-                                read -p "Do you want to deploy with pt-osc? (yes/no): " choice 
+                                read -p "You have chosen to deploy with pt-osc, do you wish to continue? (yes/no): " choice 
                                 if [ "$choice" = "yes" ] || [ "$choice" = "y" ]; then
-				    update_mysql_access_cmd "$user" "$host" "$P" "$db" "$migration_file"
-                                    read -p "Enter $env db Active Replica Reader hostname: " replica
-		                    alter_stmt=$(get_ptosc_migration_info "$migration_file" "alter table")
+                                    format_alter_stmts "$migration_file"
+				    #awk '{$1=$1}1' $migration_file > ${migration_file}.tmp && mv ${migration_file}.tmp $migration_file
+				    update_mysql_access_cmd "$user" "$host" "$P" "$migration_file"
+                                    #read -p "Enter $env db Active Replica Reader hostname: " replica
+		                    alter_stmt=$(get_ptosc_migration_info "${migration_file}")
                                     IFS='|' read -r table_name change_info <<< "$alter_stmt"
+				    table_name=$(echo "${table_name//\`/}")
 
                                     pt-online-schema-change \
                                         -h ${host} \
@@ -706,13 +891,13 @@ if [ "$env" == "uat" ] || [ "$env" == "prod" ]; then
                                         --no-check-replication-filters \
                                         --recursion-method=dsn="h=${host},D=percona,t=dsns" \
                                         --max-lag 3s \
-                                        --check-slave-lag h=${replica},P=3306 \
+                                        --check-slave-lag h=${slave},P=3306 \
                                         D=${db},t=${table_name} --execute &&
 
-                                    query="INSERT INTO SCHEMA_CHANGELOG VALUES(null,'$infdba','${user}','$txn_status','$ddlcmd','$migration',NOW());"
-				    update_mysql_access_cmd "$user" "$host" "$P" "$db" "$migration_file"
-                                    mysql -u${user} -h${host} -p${P} ${db} -e "${query}" || { echo "You have sql syntax error in your migration"; exit 1; }
-                                    echo "Schema change migration $migration has been deployed"
+                                    query="INSERT INTO SCHEMA_CHANGELOG VALUES(null,'$infdba','$db','${user}','$txn_status','$ddlcmd','$migration',NOW());"
+				    update_mysql_access_cmd "$user" "$host" "$P" "$migration_file"
+                                    mysql -u${user} -h${host} -p${P} percona -e "${query}" || { echo "You have sql syntax error in your migration"; exit 1; }
+                                    #rm ${migration_file}.tmp
                                     repeat_process
                                 else
                                     echo "You have chosen not to run the migration. Good bye!"
@@ -720,10 +905,10 @@ if [ "$env" == "uat" ] || [ "$env" == "prod" ]; then
                                 fi
                             fi       
                         else
-			    update_mysql_access_cmd "$user" "$host" "$P" "$db" "$migration_file"
-                            mysql -u${user} -h ${host} -p${P} ${db} < $migration_file || { echo "You have sql syntax error in your migration"; exit 1; }
-                            query="INSERT INTO SCHEMA_CHANGELOG VALUES(null,'$infdba','${user}','$txn_status','$ddlcmd','$migration',NOW());"
-                            mysql -u${user} -h${host} -p${P} ${db} -e "${query}" || { echo "You have sql syntax error in your migration"; exit 1; }
+			    update_mysql_access_cmd "$user" "$host" "$P" "$migration_file"
+                            mysql -u${user} -h ${host} -p${P} < "${migration_file}" || { echo "You have sql syntax error in your migration"; exit 1; }
+                            query="INSERT INTO SCHEMA_CHANGELOG VALUES(null,'$infdba','$db','${user}','$txn_status','$ddlcmd','$migration',NOW());"
+                            mysql -u${user} -h${host} -p${P} percona -e "${query}" || { echo "You have sql syntax error in your migration"; exit 1; }
                             echo "Schema change migration $migration has been deployed."
                             repeat_process
                         fi
@@ -736,15 +921,15 @@ if [ "$env" == "uat" ] || [ "$env" == "prod" ]; then
 		else
                     echo "Failed to connect to MySQL. Please check if MySQL on ${host} is Running, or if password, host or database name is correct"
                     echo "Also make sure all other info is entered correctly such as version or migration"
-                    exit 1
+                    repeat_process
                 fi        
             else
                 echo "make sure user, host, db and otherDB related info were entered correctly"
-		exit 1
+		repeat_process
             fi		    
         else
             echo "Make sure you picked the appropriate choice for the task you plan to carry out"
-	    exit 1
+	    repeat_process
         fi		
     fi
 }

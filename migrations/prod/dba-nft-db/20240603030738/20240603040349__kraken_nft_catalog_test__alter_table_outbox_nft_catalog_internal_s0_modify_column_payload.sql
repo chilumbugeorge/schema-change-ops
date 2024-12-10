@@ -1,0 +1,1 @@
+ALTER TABLE kraken_nft_catalog_test.outbox_nft_catalog_internal_s0 MODIFY COLUMN payload MEDIUMBLOB;

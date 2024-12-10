@@ -1,0 +1,1 @@
+ALTER TABLE flag_layers AUTO_INCREMENT=6; 

@@ -1,0 +1,1 @@
+ALTER TABLE kraken_fsg_funds_rs_test.outbox_funds_rs_main_s0 MODIFY COLUMN payload MEDIUMBLOB;

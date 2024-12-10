@@ -1,0 +1,1 @@
+ALTER TABLE kraken_pricing_assets_test.outbox_pricing_asset_registry_s0 MODIFY COLUMN payload MEDIUMBLOB;

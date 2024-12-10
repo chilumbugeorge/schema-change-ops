@@ -1,1 +1,0 @@
-create database kraken_sets_manager_test;

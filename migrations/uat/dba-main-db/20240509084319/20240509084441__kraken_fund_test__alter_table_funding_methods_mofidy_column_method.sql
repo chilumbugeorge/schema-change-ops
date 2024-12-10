@@ -1,1 +1,0 @@
-ALTER TABLE `funding_methods` MODIFY COLUMN method VARCHAR(10000);

@@ -1,0 +1,12 @@
+CREATE TABLE tb1(
+  id int not null,
+  primary key(id)
+);
+
+ALTER TABLE open_orders_equities
+    DROP PRIMARY KEY,
+    ADD PRIMARY KEY (`id`, `aclass`);
+
+ALTER TABLE another_table
+    ADD COLUMN `status` VARCHAR(255),
+    ADD COLUMN `created_at` TIMESTAMP;

@@ -1,1 +1,0 @@
-ALTER TABLE `domains` ADD COLUMN `custody_org_userid` INT(10) UNSIGNED DEFAULT NULL;

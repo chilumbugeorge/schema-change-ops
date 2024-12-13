@@ -637,7 +637,7 @@ if [ "$env" == "uat" ] || [ "$env" == "prod" ]; then
 	    # get infdba and schema related info
 	    #read -p "Enter INFDBA for this migration e.g., INFDBA-XXXX: " infdba
 	    process_infdba_input
-	    read -p "Enter DB Schema name. Schema always starts with <kraken_*> e.g. kraken_trade_test: " database
+	    read -p "Enter DB Schema name. Schema always starts with <company_*> e.g. company_trade_test: " database
 
 	    #table_info="${$table// /_}"
             infdbadir="$envdir/$namespace/$infdba"
@@ -645,7 +645,7 @@ if [ "$env" == "uat" ] || [ "$env" == "prod" ]; then
             migration_file=$now"__"$database"__"$ddl.sql
             touch $infdbadir/$migration_file &&
             echo "-- Add your migration sql commands below. Make sure all table migrations below belong to the same DB schema" >> $infdbadir/$migration_file
-            echo "-- DO NOT include database names e.g, kraken_trade_test.closed_oders when making table changes. Table name is enough" >> $infdbadir/$migration_file
+            echo "-- DO NOT include database names e.g, company_accounts_test.deposits when making table changes. Table name is enough" >> $infdbadir/$migration_file
 	    echo "CREATE DATABASE IF NOT EXISTS ${database} ;"  >> $infdbadir/$migration_file 
 	    echo "USE ${database} ;"  >> $infdbadir/$migration_file 
             $vi $infdbadir/$migration_file &&

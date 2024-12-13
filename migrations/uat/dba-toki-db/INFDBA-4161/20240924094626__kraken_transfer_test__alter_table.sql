@@ -1,1 +1,0 @@
-ALTER TABLE transfers MODIFY `ref_id_2` BIGINT NOT NULL DEFAULT 0;

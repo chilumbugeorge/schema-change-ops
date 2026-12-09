@@ -96,10 +96,6 @@ class TestPtOsc:
         assert self.command() == [
             "pt-online-schema-change",
             "--defaults-file=/tmp/x.cnf",
-            "--host",
-            "p.host",
-            "--port",
-            "3306",
             "--max-load",
             "Threads_running=1500",
             "--critical-load",
@@ -112,12 +108,12 @@ class TestPtOsc:
             "--no-check-replication-filters",
             "--alter",
             "ADD COLUMN note varchar(20)",
-            "--recursion-method=dsn=h=p.host,D=percona,t=dsns",
+            "--recursion-method=dsn=h=p.host,P=3306,D=percona,t=dsns",
             "--max-lag",
             "3s",
             "--check-slave-lag",
             "h=r.host,P=3306",
-            "D=app,t=orders",
+            "h=p.host,P=3306,D=app,t=orders",
             "--execute",
         ]
 
@@ -127,7 +123,7 @@ class TestPtOsc:
         )
         assert "--drop-old-table" in command
         assert "--check-slave-lag" not in command
-        assert command[-3:] == ["--print", "D=app,t=orders", "--execute"]
+        assert command[-3:] == ["--print", "h=p.host,P=3306,D=app,t=orders", "--execute"]
         assert command[command.index("--max-lag") + 1] == "10s"
 
     def test_password_never_appears_in_the_command(self) -> None:
@@ -410,7 +406,7 @@ class TestMigrator:
         assert [c.name for c in result.checks] == ["engine", "writable-primary", "replica-lag"]
         assert len(uat.server.executed) == 3
         (command,) = uat.runner.commands
-        assert command[-2:] == ["D=app_test,t=t", "--execute"]
+        assert command[-2:] == ["h=primary.main.uat,P=3306,D=app_test,t=t", "--execute"]
         assert command[command.index("--alter") + 1] == "ADD COLUMN IF NOT EXISTS note varchar(20)"
         assert 'user="dba_uat"' in uat.runner.defaults[0]
 

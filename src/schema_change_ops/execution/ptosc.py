@@ -64,10 +64,6 @@ def build_command(
     command = [
         policy.executable,
         f"--defaults-file={defaults_file}",  # must be the first option
-        "--host",
-        endpoint.primary,
-        "--port",
-        str(endpoint.port),
         "--max-load",
         policy.max_load,
         "--critical-load",
@@ -80,13 +76,16 @@ def build_command(
         _flag("check-replication-filters", policy.check_replication_filters),
         "--alter",
         alter,
-        f"--recursion-method=dsn=h={endpoint.primary},D={metadata_database},t=dsns",
+        f"--recursion-method=dsn=h={endpoint.primary},P={endpoint.port},"
+        f"D={metadata_database},t=dsns",
         "--max-lag",
         f"{policy.max_lag_seconds}s",
     ]
     if endpoint.replica:
         command += ["--check-slave-lag", f"h={endpoint.replica},P={endpoint.port}"]
-    command += [*policy.extra_args, f"D={schema},t={table}", "--execute"]
+    # Host and port go in the DSN itself: pt-osc does not apply --port to the table DSN.
+    target = f"h={endpoint.primary},P={endpoint.port},D={schema},t={table}"
+    command += [*policy.extra_args, target, "--execute"]
     return command
 
 

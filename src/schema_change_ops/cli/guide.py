@@ -46,8 +46,10 @@ def _choose(title: str, options: tuple[str, ...] | list[str]) -> int:
         typer.echo(f"Invalid choice. Enter your choice [1-{len(options)}]")
 
 
-def _ticket() -> str:
-    return str(typer.prompt("Enter INFDBA for this migration e.g., INFDBA-XXXX")).strip()
+def _ticket(ctx: typer.Context) -> str:
+    settings = cli._state(ctx).workspace.settings
+    label = f"Enter {settings.ticket_prefix} for this migration e.g., {settings.ticket_example}"
+    return str(typer.prompt(label)).strip()
 
 
 def _file() -> str:
@@ -63,7 +65,10 @@ def _create(ctx: typer.Context, _env: Environment) -> None:
     ]
     typer.echo("\n====================================================================")
     typer.echo(" Make sure all ddl in a *.sql migration file belong to the same database.")
-    typer.echo(" Otherwise create separate migration files if INFDBA includes multiple databases")
+    prefix = workspace.settings.ticket_prefix
+    typer.echo(
+        f" Otherwise create separate migration files if {prefix} includes multiple databases"
+    )
     typer.echo("====================================================================\n")
     ctx.invoke(cli.new, ctx=ctx, cluster=target, change_type=change)
 
@@ -73,18 +78,18 @@ def _promote(ctx: typer.Context, env: Environment) -> None:
     if following is None:
         typer.echo(f"{env.value.upper()} is the last environment; there is nowhere to promote to")
         return
-    ctx.invoke(cli.promote, ctx=ctx, ticket=_ticket(), to=following)
+    ctx.invoke(cli.promote, ctx=ctx, ticket=_ticket(ctx), to=following)
 
 
 _ACTIONS: tuple[Callable[[typer.Context, Environment], None], ...] = (
     _create,
-    lambda ctx, env: ctx.invoke(cli.list_migrations, ctx=ctx, env=env, ticket=_ticket()),
+    lambda ctx, env: ctx.invoke(cli.list_migrations, ctx=ctx, env=env, ticket=_ticket(ctx)),
     lambda ctx, env: ctx.invoke(cli.edit, ctx=ctx, filename=_file(), env=env),
     lambda ctx, env: ctx.invoke(cli.show, ctx=ctx, filename=_file(), env=env),
     lambda ctx, env: ctx.invoke(cli.delete, ctx=ctx, env=env, filename=_file()),
-    lambda ctx, env: ctx.invoke(cli.status, ctx=ctx, ticket=_ticket(), env=env),
-    lambda ctx, env: ctx.invoke(cli.plan, ctx=ctx, ticket=_ticket(), env=env),
-    lambda ctx, env: ctx.invoke(cli.apply, ctx=ctx, ticket=_ticket(), env=env),
+    lambda ctx, env: ctx.invoke(cli.status, ctx=ctx, ticket=_ticket(ctx), env=env),
+    lambda ctx, env: ctx.invoke(cli.plan, ctx=ctx, ticket=_ticket(ctx), env=env),
+    lambda ctx, env: ctx.invoke(cli.apply, ctx=ctx, ticket=_ticket(ctx), env=env),
     _promote,
 )
 

@@ -84,7 +84,9 @@ EnvOption = Annotated[
     Environment | None,
     typer.Option("--env", "-e", help="Environment. Detected from Nomad when omitted."),
 ]
-TicketOption = Annotated[str, typer.Option("--ticket", "-t", help="Ticket, e.g. INFDBA-1234.")]
+TicketOption = Annotated[
+    str, typer.Option("--ticket", "-t", help="Jira ticket, e.g. INFDBA-1234 (see ticket_prefix).")
+]
 ClusterFilter = Annotated[
     list[str] | None, typer.Option("--cluster", "-c", help="Only these clusters. Repeatable.")
 ]
@@ -242,7 +244,12 @@ def new(
 
     target = ask(cluster, "DB cluster or group")
     workspace.inventory.resolve_target(target)
-    ticket = settings.validate_ticket(ask(ticket, "INFDBA for this migration e.g., INFDBA-XXXX"))
+    ticket = settings.validate_ticket(
+        ask(
+            ticket,
+            f"{settings.ticket_prefix} ticket for this migration e.g., {settings.ticket_example}",
+        )
+    )
     schema = settings.validate_schema(ask(schema, "DB schema name e.g. company_trade_dev"))
     if change_type is None:
         choices = ", ".join(c.value for c in ChangeType)
@@ -271,7 +278,7 @@ def new(
     typer.echo(f"Environment: {env.value}")
     typer.echo(f"DB Cluster: {target}")
     typer.echo(f"DB Schema : {schema}")
-    typer.echo(f"INFDBA : {ticket}")
+    typer.echo(f"{settings.ticket_prefix} : {ticket}")
     typer.echo(f"Migration file: {migration.filename}")
     typer.echo(f"Path: {migration.path.relative_to(workspace.root)}")
     order = " -> ".join(e.value.upper() for e in settings.promotion_order)
@@ -289,6 +296,7 @@ def list_migrations(
     workspace = _state(ctx).workspace
     environment = _resolve_env(env, workspace.settings)
     if ticket:
+        ticket = workspace.settings.validate_ticket(ticket)
         migrations = workspace.store.require_ticket(environment, ticket)
     else:
         migrations = workspace.store.migrations(environment)
@@ -342,6 +350,8 @@ def delete(
     environment = _resolve_env(env, settings)
     if (ticket is None) == (filename is None):
         raise InvalidInputError("pass exactly one of --ticket or --file")
+    if ticket is not None:
+        ticket = settings.validate_ticket(ticket)
     target_ticket = ticket or workspace.store.find(environment, filename or "").ticket
 
     following = settings.following(environment)
@@ -376,6 +386,7 @@ def lint(
     """Check a ticket's files: syntax, one schema per file, idempotency, destructive changes."""
     workspace = _state(ctx).workspace
     environment = _resolve_env(env, workspace.settings)
+    ticket = workspace.settings.validate_ticket(ticket)
     failed = False
     for migration in workspace.store.require_ticket(environment, ticket):
         engine = workspace.target_engine(migration.target)
@@ -416,6 +427,7 @@ def status(
     """Show which files of a ticket are executed and which are pending, per cluster."""
     state = _state(ctx)
     environment = _resolve_env(env, state.workspace.settings)
+    ticket = state.workspace.settings.validate_ticket(ticket)
     work = state.workspace.resolve_work(environment, ticket, _selection(cluster, group, label))
     results = _service(state).status(environment, work)
     if as_json:
@@ -463,6 +475,7 @@ def _run(
     workspace = state.workspace
     settings = workspace.settings
     environment = _resolve_env(env, settings)
+    ticket = settings.validate_ticket(ticket)
     work = workspace.resolve_work(environment, ticket, selection, filename)
     service = _service(state)
 
@@ -625,7 +638,7 @@ def apply(
 @handle_errors
 def promote(
     ctx: typer.Context,
-    ticket: Annotated[str, typer.Argument(help="Ticket to promote, e.g. INFDBA-1234.")],
+    ticket: Annotated[str, typer.Argument(help="Jira ticket to promote, e.g. INFDBA-1234.")],
     to: Annotated[Environment, typer.Option("--to", help="Environment to promote into.")],
     attest: Annotated[
         str | None,
@@ -641,6 +654,7 @@ def promote(
     workspace = state.workspace
     settings = workspace.settings
     source = promotion_source(settings, to)
+    ticket = settings.validate_ticket(ticket)
     workspace.store.require_ticket(source, ticket)
     if attest is None:
         work = workspace.resolve_work(source, ticket, Selection())

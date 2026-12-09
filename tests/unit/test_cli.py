@@ -324,3 +324,30 @@ def test_guide_walks_the_menu(
     assert "CREATE TABLE IF NOT EXISTS t (id int);" in result.output
     assert "Error" in result.output
     assert result.output.rstrip().endswith("Good bye")
+
+
+def test_ticket_prefix_comes_from_settings(run: Cli) -> None:
+    settings_file = run.workspace.root / "config" / "settings.yaml"
+    settings_file.write_text(settings_file.read_text() + "ticket_prefix: DBAOPS\n", "utf-8")
+    created = run(
+        "new", "-c", "dba-main-db", "-t", "dbaops-5", "-s", "shop_dev",
+        "--change-type", "create_table", "--no-edit",
+    )  # fmt: skip
+    assert created.exit_code == 0, created.output
+    assert "DBAOPS : DBAOPS-5" in created.output
+    assert run.workspace.store.ticket_dirs(Environment.DEV, "DBAOPS-5")
+
+    refused = run("plan", "-t", "INFDBA-5", "--env", "dev")
+    assert refused.exit_code == 1
+    assert "expected a Jira key like DBAOPS-1234" in refused.output
+    assert run("list", "--env", "dev", "-t", "dbaops-5").exit_code == 0
+
+
+def test_glob_characters_in_a_ticket_are_refused(
+    run: Cli, write_migration: MigrationWriter
+) -> None:
+    write_migration(SQL)
+    result = run("apply", "-t", "INFDBA-*", "--env", "dev")
+    assert result.exit_code == 1
+    assert "not a valid ticket" in result.output
+    assert run.executed("primary.main.dev") == []

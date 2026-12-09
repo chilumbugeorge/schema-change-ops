@@ -237,3 +237,36 @@ def test_environment_detection_from_nomad(
     environ: dict[str, str], expected: Environment | None
 ) -> None:
     assert environment_from_nomad(environ) is expected
+
+
+class TestTicketPrefix:
+    def test_default_prefix_is_infdba(self) -> None:
+        settings = Settings.model_validate(_settings())
+        assert settings.ticket_prefix == "INFDBA"
+        assert settings.ticket_example == "INFDBA-1234"
+        assert settings.validate_ticket("INFDBA-1234") == "INFDBA-1234"
+
+    def test_ticket_is_normalised_to_upper_case(self) -> None:
+        assert Settings.model_validate(_settings()).validate_ticket(" infdba-77 ") == "INFDBA-77"
+
+    def test_another_teams_jira_key(self) -> None:
+        settings = Settings.model_validate(_settings(ticket_prefix="DBAOPS"))
+        assert settings.validate_ticket("DBAOPS-9") == "DBAOPS-9"
+        with pytest.raises(InvalidInputError, match="like DBAOPS-1234"):
+            settings.validate_ticket("INFDBA-9")
+
+    @pytest.mark.parametrize("prefix", ["dbaops", "1DBA", "DBA-OPS", "", "A" * 33])
+    def test_prefix_must_look_like_a_jira_key(self, prefix: str) -> None:
+        with pytest.raises(ValueError):
+            Settings.model_validate(_settings(ticket_prefix=prefix))
+
+    def test_full_pattern_override(self) -> None:
+        settings = Settings.model_validate(_settings(ticket_pattern="^(INFDBA|OPS)-[0-9]+$"))
+        assert settings.validate_ticket("OPS-1") == "OPS-1"
+        assert settings.validate_ticket("INFDBA-2") == "INFDBA-2"
+
+    @pytest.mark.parametrize("ticket", ["OPS-1/../x", "OPS-*", "OPS 1", "OPS-1.sql"])
+    def test_tickets_stay_safe_folder_names_even_with_a_loose_pattern(self, ticket: str) -> None:
+        settings = Settings.model_validate(_settings(ticket_pattern=".+"))
+        with pytest.raises(InvalidInputError):
+            settings.validate_ticket(ticket)

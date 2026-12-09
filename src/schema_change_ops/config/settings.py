@@ -69,7 +69,10 @@ class Settings(_Model):
         Environment.PROD,
     )
     environments: dict[Environment, EnvironmentSettings]
-    ticket_pattern: str = r"^INFDBA-[A-Za-z0-9]+$"
+    # Jira project key of the team that owns the migrations; tickets look like INFDBA-1234.
+    ticket_prefix: str = Field(default="INFDBA", pattern=r"^[A-Z][A-Z0-9_]{0,31}$")
+    # Optional full regular expression, for ticket formats that are not <PREFIX>-<number>.
+    ticket_pattern: str | None = None
     schema_pattern: str = r"^[A-Za-z0-9_$]+$"
     metadata_database: str = "percona"
     lock_name: str = "schema_migrate"
@@ -79,7 +82,9 @@ class Settings(_Model):
 
     @field_validator("ticket_pattern", "schema_pattern")
     @classmethod
-    def _valid_regex(cls, value: str) -> str:
+    def _valid_regex(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
         try:
             re.compile(value)
         except re.error as exc:
@@ -131,13 +136,29 @@ class Settings(_Model):
                 f"environment '{env.value}' is not in the promotion order"
             ) from exc
 
+    @property
+    def ticket_regex(self) -> str:
+        return self.ticket_pattern or rf"^{re.escape(self.ticket_prefix)}-[0-9]+$"
+
+    @property
+    def ticket_example(self) -> str:
+        return f"{self.ticket_prefix}-1234"
+
     def validate_ticket(self, ticket: str) -> str:
-        if not re.fullmatch(self.ticket_pattern, ticket):
+        """Check a ticket key and return it in canonical upper case.
+
+        Tickets become folder names, so whatever the pattern allows, only letters, digits,
+        underscores and hyphens are accepted.
+        """
+        candidate = ticket.strip().upper()
+        if not re.fullmatch(r"[A-Z0-9_-]+", candidate) or not re.fullmatch(
+            self.ticket_regex, candidate
+        ):
             raise InvalidInputError(
-                f"'{ticket}' is not a valid ticket; expected the form INFDBA-XXXX "
-                f"(pattern {self.ticket_pattern})"
+                f"'{ticket}' is not a valid ticket; expected a Jira key like "
+                f"{self.ticket_example} (pattern {self.ticket_regex})"
             )
-        return ticket
+        return candidate
 
     def validate_schema(self, schema: str) -> str:
         if not re.fullmatch(self.schema_pattern, schema) or "__" in schema:

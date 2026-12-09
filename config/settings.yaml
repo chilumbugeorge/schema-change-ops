@@ -24,7 +24,11 @@ environments:
     alter_strategy: pt-osc
     confirm_by_typing_name: true
 
-ticket_pattern: "^INFDBA-[A-Za-z0-9]+$"
+# Jira project key of the DBA team. Migration folders and tickets look like INFDBA-1234.
+# Change it to your own team's key. Tickets must be <ticket_prefix>-<number> unless
+# ticket_pattern is set to a full regular expression.
+ticket_prefix: INFDBA
+# ticket_pattern: "^(INFDBA|DBAOPS)-[0-9]+$"
 metadata_database: percona
 
 # Limits for pt-online-schema-change, unchanged from the original script.

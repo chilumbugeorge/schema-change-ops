@@ -27,7 +27,9 @@ docker compose run --rm schemamig guide
 
 ## The workflow
 
-One INFDBA ticket and one merge request carry a change through all three environments.
+One Jira ticket and one merge request carry a change through all three environments. The
+examples use the DBA team's `INFDBA` project key; see [Ticket keys](#ticket-keys) to use
+another.
 
 | Step | Who | Command |
 | --- | --- | --- |
@@ -147,6 +149,27 @@ run in batches with bounded concurrency, and the rollout stops once failures exc
 State lives in each cluster's own changelog, so running the same command again continues
 where the rollout stopped. `apply` writes a JSON run report under `reports/` and exits
 non-zero if any cluster failed.
+
+## Ticket keys
+
+Migration folders are named after the Jira ticket that requested the change, for example
+`migrations/dev/dba-main-db/INFDBA-1234/`. `INFDBA` is the DBA team's Jira project key and
+is only the default. Set your own team's key in `config/settings.yaml`:
+
+```yaml
+ticket_prefix: DBAOPS      # tickets are then DBAOPS-1234
+```
+
+Tickets must look like `<ticket_prefix>-<number>`. For anything else, such as accepting two
+Jira projects, set `ticket_pattern` to a full regular expression:
+
+```yaml
+ticket_pattern: "^(INFDBA|DBAOPS)-[0-9]+$"
+```
+
+Ticket keys are upper-cased, and only letters, digits, `_` and `-` are ever accepted,
+because they become folder names. The changelog column that stores the ticket is still
+called `infdba`, so existing tables keep working.
 
 ## Configuration
 

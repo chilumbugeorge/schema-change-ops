@@ -175,6 +175,32 @@ the script still count. The tool adds five columns the first time it runs on a c
 `checksum`, `statements_done`, `duration_ms`, `error` and `run_id`. `status` is `Started`,
 `Executed` or `Failed`.
 
+## CI/CD
+
+GitHub Actions runs `.github/workflows/ci.yml` on every push:
+
+| Job | What it does |
+| --- | --- |
+| Lint, types and security | Ruff format and lint, strict mypy, Bandit, inventory validation |
+| Unit tests | pytest with an 85% coverage floor, on Python 3.12 and 3.13 |
+| Integration | Testcontainers against MySQL 8.0 and 8.4 and MariaDB 10.11 and 11.4, with pt-online-schema-change installed |
+| Docker image | Builds the image on every push; pushes it to `ghcr.io/<owner>/schema-change-ops` from `main` and from version tags such as `2.1.0` |
+
+### Using GitLab instead
+
+The repository also carries an equivalent GitLab pipeline at `docs/ci/gitlab-ci.yml`. It
+is not run on GitHub. To move the project to GitLab:
+
+1. Copy `docs/ci/gitlab-ci.yml` to `.gitlab-ci.yml` at the repository root.
+2. Delete `.github/workflows/`, so only one pipeline is maintained.
+3. Make sure the GitLab runner can run Docker in Docker. The integration job uses the
+   `docker:dind` service and sets `TESTCONTAINERS_HOST_OVERRIDE`.
+4. The image is pushed to the project's GitLab container registry
+   (`$CI_REGISTRY_IMAGE`) instead of GHCR. `docker-compose.yml` already reads
+   `CI_REGISTRY_IMAGE` and `CI_REGISTRY_IMAGE_TAG`.
+
+Keep the two files in step if you change one while both still exist.
+
 ## Development
 
 ```bash

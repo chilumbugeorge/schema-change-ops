@@ -1,48 +1,207 @@
-The process starts in UAT first, then later proceeds to PROD. More documentation regarding the process 
+# schema-change-ops
 
-## Installation
-The tools is just a git repo, so all you have to do is clone the repo into the directory location of your choice e.g.,
+`schema-migrate` applies reviewed SQL migrations to MySQL and MariaDB clusters. Every
+change starts in **DEV**, is promoted to **UAT**, and only then to **PROD**. Each run is
+checked before it starts, recorded on the cluster it touched, and safe to run again.
 
-## Usage
-The tool is self guiding, so once the config above is done, or you need to do is run the tool with the command:
+It replaces the interactive `schema-migrate.sh` script. The workflow, the
+`percona.SCHEMA_CHANGELOG` audit table, the pt-online-schema-change limits and the menu
+driven experience (`schema-migrate guide`) are all preserved.
 
-```
-./schema-migrate
-```
+## Install
 
-or
+You need [uv](https://docs.astral.sh/uv/) and Python 3.12 or later.
 
-```
-./schema-migrate.sh
-```
-
-## Devs Common Options
-For devs, most of the times will involve creating migrations, which is `[Option 1]`. Once in  a while, they might also want to edit their new migration files with `[Option 3]`. The migration file is opened with `vi` text editor by default.
-
-NOTE: When creating a new DB schema e.g., `company_xyz_test`, please add the `create database <database-name>` sql in the migration file as well as follows:
-```
-create database company_xyz_test;
-
-use company_xyz_test;
-
-create table tb1(id int);
-create table tb2(id int);
+```bash
+uv sync
+uv run schema-migrate --help
 ```
 
-## Creating INFDBA and MR
-If a migration will be done in both UAT and PROD, Devs should only create one INFDBA Jira ticket and one MR. DBAs will deploy UAT changes (with git fetch) while keeping the same MR feature without merging it. Once the Devs are done with all the UAT code tests and everything is fine, all they need to do is notify the DBA team in the `cie-dba-external` slack channel to go ahead with the same changes for PROD. So no need for a new INFDBA or MR. 
+Applying `ALTER TABLE` online also needs `pt-online-schema-change` (Percona Toolkit) on
+the `PATH`. The Docker image ships with it:
 
-If the MR is for PROD only, and somehow the changes were directly applied by Devs on their own as they have the ability to do so in UAT, then the DBA will merge the MR right awayas the changes get deployed. 
+```bash
+docker compose build
+docker compose run --rm schemamig guide
+```
 
-## Migration File rules
- - A migration file should contain schema changes specific to a single schema.
- - A migration file for a specific schema can contaim multple schema changes
- - If a change is nedded for UAT and PROD, and the schema changes are the same in both environments, one INFDBA and MR would suffice. Just notify the DBA team.
- - Don't forget to add to your MR the info that the tool automatically generates when you create a migration file
+## The workflow
 
-## Changing Editor
-If you want to use an editor other than vi, please set the EDITOR env variable to the editor you want on this line of code:
+One INFDBA ticket and one merge request carry a change through all three environments.
+
+| Step | Who | Command |
+| --- | --- | --- |
+| 1. Create the migration in DEV | Developer | `schema-migrate new` |
+| 2. Check it | Developer | `schema-migrate lint -t INFDBA-1234 -e dev --fix` |
+| 3. Open the merge request | Developer | paste the summary `new` printed |
+| 4. Apply in DEV | DBA | `schema-migrate apply -t INFDBA-1234 -e dev` |
+| 5. Promote to UAT and commit the new folder | DBA | `schema-migrate promote INFDBA-1234 --to uat` |
+| 6. Apply in UAT | DBA | `schema-migrate apply -t INFDBA-1234 -e uat` |
+| 7. Promote to PROD and commit the new folder | DBA | `schema-migrate promote INFDBA-1234 --to prod` |
+| 8. Apply in PROD, then merge | DBA | `schema-migrate apply -t INFDBA-1234 -e prod --confirm prod` |
+
+Run `schema-migrate plan` with the same options as `apply` at any point. It runs every
+safety check and prints the statements that would execute, and changes nothing.
+
+Prefer menus? `schema-migrate guide` walks through the same actions with numbered prompts.
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `new` | Create a migration file in DEV and open it in `$EDITOR` |
+| `list`, `show`, `edit`, `delete` | Browse and maintain migration files |
+| `lint` | Check syntax, one schema per file, idempotency and destructive changes; `--fix` adds guards |
+| `status` | Show executed and pending files per cluster |
+| `plan` | Dry run of `apply` |
+| `apply` | Execute pending migrations |
+| `promote` | Copy a ticket to the next environment |
+| `inventory list`, `inventory validate` | Inspect and validate configuration |
+| `guide` | Interactive, menu driven mode |
+
+Every command accepts `--help`. `plan`, `apply` and `status` accept `--json`.
+
+## Migration files
+
+Files live at `migrations/<env>/<cluster or group>/<ticket>/<timestamp>__<schema>__<change>.sql`.
+
+- A file changes a single schema. Create one file per schema.
+- Do not qualify table names with the schema. `USE <schema>;` at the top is enough.
+- Create new schemas inside the file: `CREATE DATABASE IF NOT EXISTS ...; USE ...;`. `new`
+  writes both lines for you.
+- `DELIMITER` and stored routines are not supported.
+- Never edit a file after it has been applied. Add a new migration instead. An edited file
+  is refused.
+
+### Idempotency
+
+`lint --fix` adds `IF NOT EXISTS` and `IF EXISTS` guards. MariaDB accepts guards inside
+`ALTER TABLE` (`ADD COLUMN IF NOT EXISTS`); MySQL does not, so for MySQL clusters only
+`CREATE`/`DROP` of databases and tables are guarded, and the MariaDB-only forms are
+reported as errors. On both engines a failed run resumes from the statement that failed,
+because the changelog records how many statements completed.
+
+## Promotion: DEV, then UAT, then PROD
+
+The order is set by `promotion_order` in `config/settings.yaml`.
+
+- `new` only writes to the first environment.
+- `promote` moves a ticket exactly one step, and refuses if the copy already exists.
+- Before promoting, the tool connects to the lower environment and requires every file of
+  the ticket to be recorded as `Executed` on every cluster. If the lower environment
+  cannot be reached from where you are, pass `--attest "reason"`; the reason is recorded.
+- Promotion renames schemas by environment suffix (`_dev`, `_test`, none). Only schema
+  identifiers are renamed. Column and table names that happen to contain `_test` are left
+  alone.
+- Each promoted folder contains `promotion.yaml`: source environment, checksums, who
+  promoted it and how it was verified. Commit it with the SQL.
+- `plan` and `apply` in UAT and PROD refuse files that have no promotion record, were added
+  directly in that environment, or were edited after promotion.
+
+Emergency change that cannot go through the lower environments? Use
+`apply --override-gate "reason"`. The reason is printed and stored in the run report.
+
+## Safety checks
+
+| Check | Behaviour |
+| --- | --- |
+| File validation | Lint errors stop the run before any cluster is contacted |
+| Destructive SQL | `DROP`, `TRUNCATE`, `DELETE`/`UPDATE` without `WHERE` and column drops need `--allow-destructive` |
+| Promotion gate | UAT and PROD only run SQL that came through the environment below |
+| Connectivity | An unreachable primary fails that cluster with a clear message |
+| Engine | The server must match the engine recorded in the inventory |
+| Writable primary | A node with `read_only` (or `super_read_only` on MySQL) is refused |
+| One run at a time | A `GET_LOCK` advisory lock per cluster stops concurrent migrations |
+| Already executed | Files recorded as `Executed` are skipped |
+| Drift | A file whose content changed after it was executed is refused |
+| Replica lag | In UAT and PROD, a replica more than 3 seconds behind fails the check |
+| PROD confirmation | `apply` in PROD needs `--confirm prod`, or typing `prod` at the prompt |
+
+### Online schema changes
+
+`ALTER TABLE` runs through pt-online-schema-change in UAT and PROD by default, and directly
+in DEV. Override per run with `--alter-strategy direct` or `--alter-strategy pt-osc`. In
+interactive use the tool asks, as the script did.
+
+The pt-osc limits are in `config/settings.yaml` under `pt_osc` and default to the values
+the script used: `--max-load` and `--critical-load` of `Threads_running=1500`,
+`lock_wait_timeout=1`, `--max-lag 3s`, replica lag checking, the `percona.dsns` recursion
+table and `--no-drop-old-table`. The old table is left in place for you to drop.
+
+## Many clusters
+
+Clusters are declared in `config/inventory/*.yaml`. A **group** names several clusters, and
+a migration created with `new --cluster <group>` rolls out to all of them.
+
+```bash
+schema-migrate plan  -t INFDBA-1234 -e prod                      # every cluster of the ticket
+schema-migrate apply -t INFDBA-1234 -e prod --label tier=low     # filter by label
+schema-migrate apply -t INFDBA-1234 -e prod -c dba-main-db       # one cluster
+schema-migrate apply -t INFDBA-1234 -e prod --concurrency 20 --max-failures 2
+```
+
+A rollout migrates the canary cluster first and stops if it fails. The remaining clusters
+run in batches with bounded concurrency, and the rollout stops once failures exceed
+`max_failures`. Clusters that were not attempted are reported as `aborted`.
+
+State lives in each cluster's own changelog, so running the same command again continues
+where the rollout stopped. `apply` writes a JSON run report under `reports/` and exits
+non-zero if any cluster failed.
+
+## Configuration
+
+| File | Content |
+| --- | --- |
+| `config/settings.yaml` | Promotion order, per-environment host templates and schema suffix, pt-osc limits, rollout policy |
+| `config/inventory/*.yaml` | Clusters (engine, labels, optional explicit hosts) and groups |
+
+Credentials are never passed on a command line. Set them in the environment, or leave
+them unset to be prompted:
+
+| Variable | Meaning |
+| --- | --- |
+| `SCHEMA_MIGRATE_USER`, `SCHEMA_MIGRATE_PASSWORD` | Used for every environment |
+| `SCHEMA_MIGRATE_<ENV>_USER`, `SCHEMA_MIGRATE_<ENV>_PASSWORD` | Override for one environment, e.g. `SCHEMA_MIGRATE_PROD_USER` |
+| `SCHEMA_MIGRATE_ROOT` | Checkout that holds `config/` and `migrations/` (default: current directory) |
+| `EDITOR` | Editor used by `new` and `edit` (default: `vi`) |
+
+Inside the `dba-tools-db` Nomad namespace the environment is taken from
+`NOMAD_META_ENVIRONMENT`, so `--env` can be omitted.
+
+## The changelog table
+
+`percona.SCHEMA_CHANGELOG` keeps its original columns and unique key, so rows written by
+the script still count. The tool adds five columns the first time it runs on a cluster:
+`checksum`, `statements_done`, `duration_ms`, `error` and `run_id`. `status` is `Started`,
+`Executed` or `Failed`.
+
+## Development
+
+```bash
+uv sync
+uv run pre-commit install
+
+uv run ruff format .           # format
+uv run ruff check .            # lint
+uv run mypy                    # strict type check
+uv run bandit -c pyproject.toml -r src
+uv run pytest --cov            # unit tests, no database needed
+uv run pytest -m integration   # real MySQL and MariaDB via Testcontainers; needs Docker
+```
+
+The integration matrix is MySQL 8.0 and 8.4 and MariaDB 10.11 and 11.4. Narrow it with
+`SCHEMA_MIGRATE_TEST_IMAGES=mariadb:11.4`.
 
 ```
-[?| "$EDITOR" != "" ] && vi=$EDITOR || vi="vi"
+src/schema_change_ops/
+  cli/            Typer commands and the guided mode
+  config/         Pydantic models for settings, inventory and credentials
+  domain/         Environment, Engine, Migration
+  store/          Migration files on disk, promotion and lineage
+  sql/            Statement splitting, lint rules, idempotency guards, schema renaming
+  db/             Connections and the changelog repository
+  safety/         Preflight checks and the advisory lock
+  execution/      Planning, direct execution, pt-osc, per-cluster orchestration
+  fleet/          Canary and batched rollout across clusters
+  service.py      Use cases shared by the commands
 ```

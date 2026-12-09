@@ -1,0 +1,46 @@
+# Tool settings. Validated on every run; `schema-migrate inventory validate` checks it too.
+
+# A migration is created in the first environment and promoted one step at a time.
+promotion_order: [dev, uat, prod]
+
+environments:
+  dev:
+    # ASSUMPTION: DEV schemas end in _dev and DEV hosts use the consul-dev domain.
+    # Correct these two values if DEV is named differently.
+    schema_suffix: _dev
+    primary_host_template: "master.mariadb-proxy-{cluster}-dba-proxies-db.service.consul-dev"
+    replica_host_template: "slave.mariadb-proxy-{cluster}-dba-proxies-db.service.consul-dev"
+    alter_strategy: direct
+    check_replica_lag: false
+  uat:
+    schema_suffix: _test
+    primary_host_template: "master.mariadb-proxy-{cluster}-dba-proxies-db.service.consul-uat"
+    replica_host_template: "slave.mariadb-proxy-{cluster}-dba-proxies-db.service.consul-uat"
+    alter_strategy: pt-osc
+  prod:
+    schema_suffix: ""
+    primary_host_template: "master.mariadb-proxy-{cluster}-dba-proxies-db.service.consul"
+    replica_host_template: "slave.mariadb-proxy-{cluster}-dba-proxies-db.service.consul"
+    alter_strategy: pt-osc
+    confirm_by_typing_name: true
+
+ticket_pattern: "^INFDBA-[A-Za-z0-9]+$"
+metadata_database: percona
+
+# Limits for pt-online-schema-change, unchanged from the original script.
+pt_osc:
+  max_load: "Threads_running=1500"
+  critical_load: "Threads_running=1500"
+  lock_wait_timeout: 1
+  max_lag_seconds: 3
+  drop_old_table: false
+  analyze_before_swap: false
+  check_replication_filters: false
+  version_check: false
+
+# How a rollout walks through many clusters.
+fleet:
+  canary: 1        # clusters migrated one at a time first; any failure stops the rollout
+  concurrency: 5   # clusters migrated at the same time after the canary
+  batch_size: 10   # failures are counted after each batch
+  max_failures: 0  # failures tolerated before the remaining clusters are skipped

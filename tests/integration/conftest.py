@@ -75,9 +75,10 @@ class Server:
 def server(request: pytest.FixtureRequest) -> Iterator[Server]:
     image = str(request.param)
     with MySqlContainer(image, root_password=ROOT_PASSWORD) as container:
-        yield Server(
-            image, container.get_container_host_ip(), int(container.get_exposed_port(3306))
-        )
+        host = container.get_container_host_ip()
+        # pt-osc (Perl DBI) treats "localhost" as a Unix socket, so use the TCP address.
+        host = "127.0.0.1" if host == "localhost" else host
+        yield Server(image, host, int(container.get_exposed_port(3306)))
 
 
 @dataclass

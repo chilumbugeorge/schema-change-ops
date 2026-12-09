@@ -1,3 +1,8 @@
+# Example GitLab CI pipeline, kept for teams that host this repository on GitLab.
+# It is not used on GitHub. To switch: copy this file to .gitlab-ci.yml at the repository
+# root and delete .github/workflows/. See "CI/CD" in the README.
+
+
 stages:
   - lint
   - test

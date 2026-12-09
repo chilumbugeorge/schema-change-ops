@@ -92,9 +92,10 @@ The order is set by `promotion_order` in `config/settings.yaml`.
 - Before promoting, the tool connects to the lower environment and requires every file of
   the ticket to be recorded as `Executed` on every cluster. If the lower environment
   cannot be reached from where you are, pass `--attest "reason"`; the reason is recorded.
-- Promotion renames schemas by environment suffix (`_dev`, `_test`, none). Only schema
-  identifiers are renamed. Column and table names that happen to contain `_test` are left
-  alone.
+- Schema names are the same in DEV, UAT and PROD, so promotion copies the SQL unchanged.
+  If your schemas do carry an environment suffix (for example `app_test` in UAT), set
+  `schema_suffix` per environment in `config/settings.yaml`. Promotion then renames schema
+  identifiers only, leaving column and table names alone.
 - Each promoted folder contains `promotion.yaml`: source environment, checksums, who
   promoted it and how it was verified. Commit it with the SQL.
 - `plan` and `apply` in UAT and PROD refuse files that have no promotion record, were added
@@ -175,7 +176,7 @@ called `infdba`, so existing tables keep working.
 
 | File | Content |
 | --- | --- |
-| `config/settings.yaml` | Promotion order, per-environment host templates and schema suffix, pt-osc limits, rollout policy |
+| `config/settings.yaml` | Promotion order, per-environment host templates, optional schema suffix, pt-osc limits, rollout policy |
 | `config/inventory/*.yaml` | Clusters (engine, labels, optional explicit hosts) and groups |
 
 Credentials are never passed on a command line. Set them in the environment, or leave

@@ -14,7 +14,7 @@ LINEAGE_FILE = "promotion.yaml"
 _HEADER = (
     "-- Add your migration sql commands below. Make sure all table migrations below belong "
     "to the same DB schema\n"
-    "-- DO NOT include database names e.g, company_accounts_test.deposits when making table "
+    "-- DO NOT include database names e.g, company_accounts.deposits when making table "
     "changes. Table name is enough\n"
 )
 

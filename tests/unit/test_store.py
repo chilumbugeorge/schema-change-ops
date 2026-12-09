@@ -232,3 +232,22 @@ class TestGate:
         (migration.path.parent / LINEAGE_FILE).write_text("ticket: [", encoding="utf-8")
         with pytest.raises(PromotionError, match="not a valid promotion record"):
             read_lineage(migration.path.parent)
+
+
+def test_without_suffixes_promotion_keeps_schema_names(
+    workspace: Workspace, write_migration: MigrationWriter
+) -> None:
+    settings_file = workspace.root / "config" / "settings.yaml"
+    settings_file.write_text(
+        settings_file.read_text()
+        .replace("schema_suffix: _dev", "")
+        .replace("schema_suffix: _test", ""),
+        encoding="utf-8",
+    )
+    sql = "CREATE DATABASE IF NOT EXISTS app;\nUSE app;\nCREATE TABLE IF NOT EXISTS t (id int);\n"
+    source = write_migration(sql, name="20250101000000__app__create_table.sql")
+    do_promote(workspace, Environment.UAT)
+    do_promote(workspace, Environment.PROD)
+    (prod,) = workspace.store.require_ticket(Environment.PROD, "INFDBA-1")
+    assert prod.filename == source.filename
+    assert prod.read_text() == sql

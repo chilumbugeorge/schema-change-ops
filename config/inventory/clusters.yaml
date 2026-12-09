@@ -8,39 +8,20 @@
 #   environments: environments the cluster exists in; all of them when omitted
 #   endpoints:    explicit hosts per environment, overriding the host templates
 #
-# Hosts for the two multi-word clusters (aws-replicas, historical-trades) are derived as
-# mariadb-proxy-aws-replicas-... and mariadb-proxy-historical-trades-...; set proxy_name
-# if the real proxy names differ.
 
 clusters:
-  - name: dba-amm-db
-  - name: dba-auth-db
-  - name: dba-aws-replicas-db
-  - name: dba-fsg-db
-  - name: dba-historical-trades-db
-  - name: dba-internal-db
-  - name: dba-kdbatest-db
-  - name: dba-main-db
-  - name: dba-nft-db
-  - name: dba-odin-db
-  - name: dba-ref-db
-  - name: dba-shard-db
-  - name: dba-sloexps-db
-  - name: dba-tepp-db
-  - name: dba-toki-db
-  - name: dba-trades-db
-  - name: dba-tt-db
-  - name: dba-zeus-db
-
-  # Present in the existing migrations folders but absent from the old script's menu.
   - name: dba-accounts-db
   - name: dba-notifications-db
+  - name: db-shared-db
+    # Without proxy_name, {cluster} would be "db-shared" because only a "dba-" prefix is
+    # stripped. Change this if the real proxy is named differently.
+    proxy_name: shared
 
 # A group lets one reviewed migration roll out to several clusters. Create the migration
 # with `schema-migrate new --cluster <group>`.
 #
 # groups:
-#   trading:
-#     - dba-trades-db
-#     - dba-historical-trades-db
+#   accounts:
+#     - dba-accounts-db
+#     - dba-notifications-db
 groups: {}

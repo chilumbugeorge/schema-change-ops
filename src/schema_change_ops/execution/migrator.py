@@ -1,0 +1,376 @@
+"""Apply a set of migrations to one cluster, safely and resumably."""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+from schema_change_ops.config.credentials import CredentialProvider
+from schema_change_ops.config.inventory import Cluster, ResolvedEndpoint, resolve_endpoint
+from schema_change_ops.config.settings import Settings
+from schema_change_ops.db.changelog import Changelog, ChangelogRecord, ChangelogStatus
+from schema_change_ops.db.connection import Connector, Database
+from schema_change_ops.domain.models import AlterStrategy, Environment, Migration
+from schema_change_ops.errors import ExecutionError, SchemaOpsError
+from schema_change_ops.execution.plan import MigrationPlan, Step, StepAction, build_plan
+from schema_change_ops.execution.ptosc import PtOscExecutor
+from schema_change_ops.safety.checks import (
+    CheckResult,
+    advisory_lock,
+    check_engine,
+    check_replica_lag,
+    check_writable_primary,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class FileOutcome(StrEnum):
+    APPLIED = "applied"
+    ALREADY_EXECUTED = "already-executed"
+    PENDING = "pending"
+    FAILED = "failed"
+    BLOCKED = "blocked"
+
+
+class ClusterStatus(StrEnum):
+    SUCCEEDED = "succeeded"
+    UP_TO_DATE = "up-to-date"
+    PLANNED = "planned"
+    FAILED = "failed"
+    ABORTED = "aborted"
+
+
+@dataclass(frozen=True, slots=True)
+class ApplyOptions:
+    run_id: str
+    dry_run: bool = False
+    allow_destructive: bool = False
+    strategy: AlterStrategy | None = None
+
+
+@dataclass(slots=True)
+class FileResult:
+    file: str
+    ticket: str
+    outcome: FileOutcome
+    detail: str = ""
+    steps: list[str] = field(default_factory=list)
+    duration_ms: int = 0
+
+
+@dataclass(slots=True)
+class ClusterResult:
+    cluster: str
+    status: ClusterStatus
+    host: str = ""
+    error: str | None = None
+    checks: list[CheckResult] = field(default_factory=list)
+    files: list[FileResult] = field(default_factory=list)
+
+    @property
+    def failed(self) -> bool:
+        return self.status in {ClusterStatus.FAILED, ClusterStatus.ABORTED}
+
+
+def static_problems(plan: MigrationPlan, *, allow_destructive: bool) -> list[str]:
+    """Problems found by reading the file alone, before any connection is made."""
+    problems = [str(finding) for finding in plan.lint.errors]
+    if plan.lint.destructive and not allow_destructive:
+        problems.append(
+            "destructive statements need --allow-destructive: " + "; ".join(plan.lint.destructive)
+        )
+    return problems
+
+
+def describe_step(step: Step) -> str:
+    return f"[{step.action.value}] {step.statement.summary}"
+
+
+class ClusterMigrator:
+    def __init__(
+        self,
+        settings: Settings,
+        connector: Connector,
+        credentials: CredentialProvider,
+        pt_osc: PtOscExecutor,
+    ) -> None:
+        self._settings = settings
+        self._connector = connector
+        self._credentials = credentials
+        self._pt_osc = pt_osc
+
+    def run(
+        self,
+        cluster: Cluster,
+        env: Environment,
+        migrations: list[Migration],
+        options: ApplyOptions,
+    ) -> ClusterResult:
+        result = ClusterResult(cluster=cluster.name, status=ClusterStatus.FAILED)
+        try:
+            self._run(cluster, env, migrations, options, result)
+        except SchemaOpsError as exc:
+            result.status = ClusterStatus.FAILED
+            result.error = str(exc)
+        except Exception as exc:
+            logger.exception("unexpected failure on %s", cluster.name)
+            result.status = ClusterStatus.FAILED
+            result.error = f"{type(exc).__name__}: {exc}"
+        return result
+
+    def _run(
+        self,
+        cluster: Cluster,
+        env: Environment,
+        migrations: list[Migration],
+        options: ApplyOptions,
+        result: ClusterResult,
+    ) -> None:
+        env_settings = self._settings.environment(env)
+        endpoint = resolve_endpoint(cluster, env, env_settings)
+        result.host = endpoint.primary
+        strategy = options.strategy or env_settings.alter_strategy
+        plans = [build_plan(migration, cluster.engine, strategy) for migration in migrations]
+        blocked = False
+        for plan in plans:
+            problems = static_problems(plan, allow_destructive=options.allow_destructive)
+            if problems:
+                blocked = True
+                result.files.append(
+                    FileResult(
+                        plan.migration.filename,
+                        plan.migration.ticket,
+                        FileOutcome.BLOCKED,
+                        "; ".join(problems),
+                    )
+                )
+        if blocked:
+            result.error = "migration files failed validation; nothing was changed"
+            return
+
+        db = self._connector.connect(endpoint.primary, endpoint.port, env)
+        try:
+            result.checks += [
+                check_engine(db, cluster.engine),
+                check_writable_primary(db, cluster.engine),
+            ]
+            if self._checks_failed(result):
+                return
+            with advisory_lock(db, self._settings.lock_name):
+                self._migrate(db, env, endpoint, plans, options, result)
+        finally:
+            db.close()
+
+    @staticmethod
+    def _checks_failed(result: ClusterResult) -> bool:
+        failures = [check.detail for check in result.checks if not check.passed]
+        if failures:
+            result.error = "; ".join(failures)
+        return bool(failures)
+
+    def _migrate(
+        self,
+        db: Database,
+        env: Environment,
+        endpoint: ResolvedEndpoint,
+        plans: list[MigrationPlan],
+        options: ApplyOptions,
+        result: ClusterResult,
+    ) -> None:
+        env_settings = self._settings.environment(env)
+        changelog = Changelog(db, self._settings.metadata_database)
+        known = changelog.exists()
+        todo: list[tuple[MigrationPlan, ChangelogRecord | None]] = []
+        for plan in plans:
+            migration = plan.migration
+            record = changelog.get(migration.ticket, migration.filename) if known else None
+            if record is not None and record.executed:
+                if record.checksum and record.checksum != plan.checksum:
+                    result.files.append(
+                        FileResult(
+                            migration.filename,
+                            migration.ticket,
+                            FileOutcome.BLOCKED,
+                            "the file changed after it was executed on this cluster; "
+                            "create a new migration instead of editing an applied one",
+                        )
+                    )
+                    result.error = f"{migration.filename} drifted from what was executed"
+                    return
+                result.files.append(
+                    FileResult(migration.filename, migration.ticket, FileOutcome.ALREADY_EXECUTED)
+                )
+            else:
+                todo.append((plan, record))
+
+        if not todo:
+            result.status = ClusterStatus.UP_TO_DATE
+            return
+
+        if env_settings.check_replica_lag:
+            result.checks.append(
+                check_replica_lag(
+                    self._connector, endpoint, env, env_settings.max_replica_lag_seconds
+                )
+            )
+            if self._checks_failed(result):
+                return
+
+        if options.dry_run:
+            for plan, record in todo:
+                resume = self._resume_point(plan, record)
+                detail = f"resumes at statement {resume + 1}" if resume else ""
+                result.files.append(
+                    FileResult(
+                        plan.migration.filename,
+                        plan.migration.ticket,
+                        FileOutcome.PENDING,
+                        detail,
+                        [describe_step(step) for step in plan.steps],
+                    )
+                )
+            result.status = ClusterStatus.PLANNED
+            return
+
+        changelog.bootstrap()
+        user = self._credentials.credentials(env).user
+        for position, (plan, record) in enumerate(todo):
+            file_result = self._apply(db, env, endpoint, changelog, plan, record, user, options)
+            result.files.append(file_result)
+            if file_result.outcome is FileOutcome.FAILED:
+                result.error = f"{file_result.file}: {file_result.detail}"
+                for later, _ in todo[position + 1 :]:
+                    result.files.append(
+                        FileResult(
+                            later.migration.filename,
+                            later.migration.ticket,
+                            FileOutcome.BLOCKED,
+                            "not attempted because an earlier file failed",
+                        )
+                    )
+                return
+        result.status = ClusterStatus.SUCCEEDED
+
+    @staticmethod
+    def _resume_point(plan: MigrationPlan, record: ChangelogRecord | None) -> int:
+        """Statements already completed by an earlier, interrupted run of the same file."""
+        if record is None or record.checksum != plan.checksum:
+            return 0
+        return min(record.statements_done, len(plan.steps))
+
+    def _apply(
+        self,
+        db: Database,
+        env: Environment,
+        endpoint: ResolvedEndpoint,
+        changelog: Changelog,
+        plan: MigrationPlan,
+        record: ChangelogRecord | None,
+        user: str,
+        options: ApplyOptions,
+    ) -> FileResult:
+        migration = plan.migration
+        resume = self._resume_point(plan, record)
+        changelog.start(
+            ticket=migration.ticket,
+            schema=plan.schema,
+            executed_by=user,
+            command=plan.command,
+            migration_file=migration.filename,
+            checksum=plan.checksum,
+            statements_done=resume,
+            run_id=options.run_id,
+        )
+        started = time.monotonic()
+        outcome = FileResult(migration.filename, migration.ticket, FileOutcome.APPLIED)
+        try:
+            for step in plan.steps:
+                position = step.statement.index
+                if position < resume and not step.is_session_state:
+                    continue
+                logger.info(
+                    "executing statement",
+                    extra={
+                        "cluster_host": endpoint.primary,
+                        "ticket": migration.ticket,
+                        "migration_file": migration.filename,
+                        "statement": position + 1,
+                        "action": step.action.value,
+                    },
+                )
+                self._execute(db, env, endpoint, step)
+                outcome.steps.append(describe_step(step))
+                if position >= resume:
+                    changelog.progress(migration.ticket, migration.filename, position + 1)
+        except Exception as exc:
+            outcome.outcome = FileOutcome.FAILED
+            outcome.detail = str(exc)
+            outcome.duration_ms = int((time.monotonic() - started) * 1000)
+            changelog.finish(
+                migration.ticket,
+                migration.filename,
+                ChangelogStatus.FAILED,
+                outcome.duration_ms,
+                str(exc),
+            )
+            return outcome
+        outcome.duration_ms = int((time.monotonic() - started) * 1000)
+        changelog.finish(
+            migration.ticket, migration.filename, ChangelogStatus.EXECUTED, outcome.duration_ms
+        )
+        return outcome
+
+    def _execute(
+        self, db: Database, env: Environment, endpoint: ResolvedEndpoint, step: Step
+    ) -> None:
+        statement = step.statement
+        if step.action is StepAction.DIRECT:
+            db.execute(statement.text)
+            return
+        if not step.schema or not statement.table or not statement.alter_spec:
+            raise ExecutionError(
+                f"cannot work out the schema and table for pt-osc: {statement.summary}"
+            )
+        self._pt_osc.alter(
+            self._credentials.credentials(env),
+            endpoint,
+            step.schema,
+            statement.table,
+            statement.alter_spec,
+        )
+
+    def status(
+        self, cluster: Cluster, env: Environment, migrations: list[Migration]
+    ) -> ClusterResult:
+        """Report which files are executed, failed or pending, without changing anything."""
+        result = ClusterResult(cluster=cluster.name, status=ClusterStatus.FAILED)
+        try:
+            endpoint = resolve_endpoint(cluster, env, self._settings.environment(env))
+            result.host = endpoint.primary
+            db = self._connector.connect(endpoint.primary, endpoint.port, env)
+        except SchemaOpsError as exc:
+            result.error = str(exc)
+            return result
+        try:
+            changelog = Changelog(db, self._settings.metadata_database)
+            known = changelog.exists()
+            pending = False
+            for migration in migrations:
+                record = changelog.get(migration.ticket, migration.filename) if known else None
+                if record is not None and record.executed:
+                    outcome = FileOutcome.ALREADY_EXECUTED
+                elif record is not None and record.status == ChangelogStatus.FAILED:
+                    outcome = FileOutcome.FAILED
+                else:
+                    outcome = FileOutcome.PENDING
+                pending = pending or outcome is not FileOutcome.ALREADY_EXECUTED
+                result.files.append(FileResult(migration.filename, migration.ticket, outcome))
+            result.status = ClusterStatus.PLANNED if pending else ClusterStatus.UP_TO_DATE
+        except Exception as exc:
+            result.error = f"{type(exc).__name__}: {exc}"
+        finally:
+            db.close()
+        return result

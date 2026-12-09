@@ -250,7 +250,7 @@ def new(
             f"{settings.ticket_prefix} ticket for this migration e.g., {settings.ticket_example}",
         )
     )
-    schema = settings.validate_schema(ask(schema, "DB schema name e.g. company_trade_dev"))
+    schema = settings.validate_schema(ask(schema, "DB schema name e.g. company_trade"))
     if change_type is None:
         choices = ", ".join(c.value for c in ChangeType)
         change_type = ChangeType(ask(None, f"Schema change action ({choices})"))

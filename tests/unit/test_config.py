@@ -5,7 +5,12 @@ from pathlib import Path
 import pytest
 
 from schema_change_ops.config.credentials import EnvironmentCredentialProvider
-from schema_change_ops.config.inventory import Selection, load_inventory, resolve_endpoint
+from schema_change_ops.config.inventory import (
+    ResolvedEndpoint,
+    Selection,
+    load_inventory,
+    resolve_endpoint,
+)
 from schema_change_ops.config.settings import Settings, load_settings
 from schema_change_ops.domain.models import Engine, Environment
 from schema_change_ops.errors import ConfigError, InvalidInputError, PromotionError
@@ -21,8 +26,33 @@ def test_shipped_configuration_is_valid() -> None:
         Environment.UAT,
         Environment.PROD,
     )
-    assert len(workspace.inventory.clusters) >= 18
-    assert workspace.inventory_problems() == []
+    assert [c.name for c in workspace.inventory.clusters] == [
+        "db-shared-db",
+        "dba-accounts-db",
+        "dba-notifications-db",
+    ]
+    # The CI lint job runs `inventory validate` on the committed migrations folders.
+
+
+def test_shipped_schema_names_are_the_same_in_every_environment() -> None:
+    settings = Workspace(REPO_ROOT).settings
+    assert {settings.environment(env).schema_suffix for env in settings.promotion_order} == {""}
+
+
+def test_shipped_hosts() -> None:
+    workspace = Workspace(REPO_ROOT)
+    settings = workspace.settings
+    shared = workspace.inventory.cluster("db-shared-db")
+    accounts = workspace.inventory.cluster("dba-accounts-db")
+    assert resolve_endpoint(shared, Environment.PROD, settings.environment(Environment.PROD)) == (
+        ResolvedEndpoint(
+            "master.mariadb-proxy-shared-dba-proxies-db.service.consul",
+            "slave.mariadb-proxy-shared-dba-proxies-db.service.consul",
+            3306,
+        )
+    )
+    dev = resolve_endpoint(accounts, Environment.DEV, settings.environment(Environment.DEV))
+    assert dev.primary == "master.mariadb-proxy-accounts-dba-proxies-db.service.consul-dev"
 
 
 def test_shipped_pt_osc_limits_match_the_original_script() -> None:

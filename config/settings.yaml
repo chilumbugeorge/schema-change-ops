@@ -3,22 +3,21 @@
 # A migration is created in the first environment and promoted one step at a time.
 promotion_order: [dev, uat, prod]
 
+# Schema names are the same in every environment. If a team's schemas do carry an
+# environment suffix (for example app_test in UAT), set schema_suffix per environment and
+# promotion renames schema identifiers to match.
 environments:
   dev:
-    # ASSUMPTION: DEV schemas end in _dev and DEV hosts use the consul-dev domain.
-    # Correct these two values if DEV is named differently.
-    schema_suffix: _dev
+    # ASSUMPTION: DEV hosts use the consul-dev domain. Correct this if DEV is named differently.
     primary_host_template: "master.mariadb-proxy-{cluster}-dba-proxies-db.service.consul-dev"
     replica_host_template: "slave.mariadb-proxy-{cluster}-dba-proxies-db.service.consul-dev"
     alter_strategy: direct
     check_replica_lag: false
   uat:
-    schema_suffix: _test
     primary_host_template: "master.mariadb-proxy-{cluster}-dba-proxies-db.service.consul-uat"
     replica_host_template: "slave.mariadb-proxy-{cluster}-dba-proxies-db.service.consul-uat"
     alter_strategy: pt-osc
   prod:
-    schema_suffix: ""
     primary_host_template: "master.mariadb-proxy-{cluster}-dba-proxies-db.service.consul"
     replica_host_template: "slave.mariadb-proxy-{cluster}-dba-proxies-db.service.consul"
     alter_strategy: pt-osc

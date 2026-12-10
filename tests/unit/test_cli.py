@@ -316,14 +316,58 @@ def test_guide_walks_the_menu(
     migration = write_migration(SQL)
     result = run(
         "guide",
-        input=f"dev\n2\nINFDBA-1\ny\ndev\n4\n{migration.filename}\ny\nuat\n9\nINFDBA-9\nn\n",
+        input=f"dev\n2\nINFDBA-1\ny\ndev\n4\n{migration.filename}\nn\n",
     )
     assert result.exit_code == 0, result.output
     assert "Please choose a migration action" in result.output
     assert f"dba-main-db/INFDBA-1/{migration.filename}" in result.output
     assert "CREATE TABLE IF NOT EXISTS t (id int);" in result.output
-    assert "Error" in result.output
+    assert "Error" not in result.output
     assert result.output.rstrip().endswith("Good bye")
+
+
+def test_guide_asks_the_same_prompt_again_after_a_bad_entry(
+    run: Cli, write_migration: MigrationWriter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "is_interactive", lambda: True)
+    migration = write_migration(SQL)
+    answers = [
+        "qa",
+        "dev",  # unknown environment, then a valid one
+        "2",
+        "aaaa",
+        "INFDBA-404",
+        "INFDBA-1",  # bad key, missing ticket, then a real one
+        "y",
+        "dev",
+        "4",
+        "nope.sql",
+        migration.filename,  # missing file, then a real one
+        "n",
+    ]
+    result = run("guide", input="\n".join(answers) + "\n")
+    assert result.exit_code == 0, result.output
+    output = result.output
+    assert "'qa' is not an environment" in output
+    assert "'aaaa' is not a valid ticket" in output
+    assert "ticket INFDBA-404 not found in dev" in output
+    assert "migration file nope.sql not found in dev" in output
+    assert output.count("Do you want to perform another transaction?") == 2
+    assert output.count("Enter INFDBA for this migration") == 3
+    assert f"dba-main-db/INFDBA-1/{migration.filename}" in output
+    assert "CREATE TABLE IF NOT EXISTS t (id int);" in output
+
+
+def test_guide_create_re_asks_ticket_and_schema(run: Cli, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "is_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_open_editor", lambda path: None)
+    answers = ["dev", "1", "1", "bad", "INFDBA-7", "bad schema!", "company_trade", "2", "n"]
+    result = run("guide", input="\n".join(answers) + "\n")
+    assert result.exit_code == 0, result.output
+    assert "'bad' is not a valid ticket" in result.output
+    assert "'bad schema!' is not a valid schema name" in result.output
+    assert "Migration has been created." in result.output
+    assert result.output.count("Do you want to perform another transaction?") == 1
 
 
 def test_ticket_prefix_comes_from_settings(run: Cli) -> None:

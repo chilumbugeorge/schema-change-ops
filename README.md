@@ -35,7 +35,7 @@ another.
 | --- | --- | --- |
 | 1. Create the migration in DEV | Developer | `schema-migrate new` |
 | 2. Check it | Developer | `schema-migrate lint -t INFDBA-1234 -e dev --fix` |
-| 3. Open the merge request | Developer | paste the summary `new` printed |
+| 3. Open the pull request | Developer | push; CI comments the migration summary on it |
 | 4. Apply in DEV | DBA | `schema-migrate apply -t INFDBA-1234 -e dev` |
 | 5. Promote to UAT and commit the new folder | DBA | `schema-migrate promote INFDBA-1234 --to uat` |
 | 6. Apply in UAT | DBA | `schema-migrate apply -t INFDBA-1234 -e uat` |
@@ -58,6 +58,7 @@ Prefer menus? `schema-migrate guide` walks through the same actions with numbere
 | `plan` | Dry run of `apply` |
 | `apply` | Execute pending migrations |
 | `promote` | Copy a ticket to the next environment |
+| `summary` | Describe migration files for a reviewer; `--markdown` prints the PR comment |
 | `inventory list`, `inventory validate` | Inspect and validate configuration |
 | `guide` | Interactive, menu driven mode |
 
@@ -69,8 +70,13 @@ Files live at `migrations/<env>/<cluster or group>/<ticket>/<timestamp>__<schema
 
 - A file changes a single schema. Create one file per schema.
 - Do not qualify table names with the schema. `USE <schema>;` at the top is enough.
-- Create new schemas inside the file: `CREATE DATABASE IF NOT EXISTS ...; USE ...;`. `new`
-  writes both lines for you.
+- `new` checks whether the schema exists on the target cluster in DEV. If it does, the file
+  starts with `USE <schema>;` only. If it does not, `new` says so and asks before adding
+  `CREATE DATABASE IF NOT EXISTS <schema>;`, so a mistyped name never quietly becomes a new
+  database. Declining asks for the name again in `guide`, and stops `new`. Without a
+  terminal, pass `--create-schema` or `--no-create-schema`. A `create_database` migration
+  always creates the schema. The check connects with the DEV credentials, which are read
+  from `SCHEMA_MIGRATE_DEV_USER`/`_PASSWORD` or asked for.
 - `DELIMITER` and stored routines are not supported.
 - Never edit a file after it has been applied. Add a new migration instead. An edited file
   is refused.
@@ -235,6 +241,20 @@ GitHub Actions runs `.github/workflows/ci.yml` on every push:
 | Integration | Testcontainers against MySQL 8.0 and 8.4 and MariaDB 10.11 and 11.4, with pt-online-schema-change installed |
 | Docker image | Builds the image on every push; pushes it to `ghcr.io/<owner>/schema-change-ops` from `main` and from version tags such as `2.1.0` |
 
+### Migration summary on pull requests
+
+`.github/workflows/migration-summary.yml` runs on every pull request that touches
+`migrations/`. It lists the `.sql` files the pull request adds or changes, runs
+`schema-migrate summary --markdown` on them and posts the result as one comment: environment,
+cluster, schema (marked "new" when the file creates it), ticket, file name, lint and
+destructive-change results, and the SQL itself. Each push edits the same comment instead of
+adding another. Pull requests from forks are skipped, because their token cannot comment.
+
+The summary is built in CI from the files in the pull request, not from the developer's
+machine. That way it is always there, needs no GitHub CLI or token on laptops, matches what
+will be merged, and stays correct when files are edited after `new`. To see it locally, run
+`schema-migrate summary --markdown <files>`, or `schema-migrate summary -t INFDBA-1234 -e dev`.
+
 ### Using GitLab instead
 
 The repository also carries an equivalent GitLab pipeline at `docs/ci/gitlab-ci.yml`. It
@@ -244,7 +264,11 @@ is not run on GitHub. To move the project to GitLab:
 2. Delete `.github/workflows/`, so only one pipeline is maintained.
 3. Make sure the GitLab runner can run Docker in Docker. The integration job uses the
    `docker:dind` service and sets `TESTCONTAINERS_HOST_OVERRIDE`.
-4. The image is pushed to the project's GitLab container registry
+4. For the merge request comment, create a project access token with the `api` scope and
+   the Reporter role, and store it as a masked CI/CD variable named
+   `SCHEMA_MIGRATE_GITLAB_TOKEN`. The `migration-summary` job posts and updates one note on
+   the merge request, as the GitHub workflow does.
+5. The image is pushed to the project's GitLab container registry
    (`$CI_REGISTRY_IMAGE`) instead of GHCR. `docker-compose.yml` already reads
    `CI_REGISTRY_IMAGE` and `CI_REGISTRY_IMAGE_TAG`.
 

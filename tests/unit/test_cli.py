@@ -66,7 +66,7 @@ def test_new_creates_in_dev_and_makes_the_file_idempotent(
     monkeypatch.setattr(cli, "_open_editor", fake_editor)
     result = run(
         "new", "-c", "dba-main-db", "-t", "INFDBA-42", "-s", "shop_dev",
-        "--change-type", "create_table", "--edit",
+        "--change-type", "create_table", "--edit", "--create-schema",
     )  # fmt: skip
     assert result.exit_code == 0, result.output
     assert "Environment: dev" in result.output
@@ -95,7 +95,7 @@ def test_new_validates_input(run: Cli, args: list[str], message: str) -> None:
 def test_new_warns_when_the_schema_lacks_the_dev_suffix(run: Cli) -> None:
     result = run(
         "new", "-c", "dba-main-db", "-t", "INFDBA-1", "-s", "shop",
-        "--change-type", "create_table", "--no-edit",
+        "--change-type", "create_table", "--no-edit", "--no-create-schema",
     )  # fmt: skip
     assert result.exit_code == 0
     assert "normally end in '_dev'" in result.output
@@ -368,13 +368,75 @@ def test_guide_asks_the_same_prompt_again_after_a_bad_entry(
 def test_guide_create_re_asks_ticket_and_schema(run: Cli, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "is_interactive", lambda: True)
     monkeypatch.setattr(cli, "_open_editor", lambda path: None)
-    answers = ["dev", "1", "1", "bad", "INFDBA-7", "bad schema!", "company_trade", "2", "n"]
+    run.servers["primary.main.dev"].schemas = {"company_trade"}
+    answers = [
+        "dev", "1", "1", "bad", "INFDBA-7", "2",
+        "bad schema!",  # invalid name
+        "company_trdae", "n",  # a typo: the tool says it does not exist, and we decline
+        "company_trade",  # exists, so no question
+        "n",
+    ]  # fmt: skip
     result = run("guide", input="\n".join(answers) + "\n")
     assert result.exit_code == 0, result.output
-    assert "'bad' is not a valid ticket" in result.output
-    assert "'bad schema!' is not a valid schema name" in result.output
-    assert "Migration has been created." in result.output
-    assert result.output.count("Do you want to perform another transaction?") == 1
+    output = result.output
+    assert "'bad' is not a valid ticket" in output
+    assert "'bad schema!' is not a valid schema name" in output
+    assert "Schema 'company_trdae' does not exist on dba-main-db in DEV." in output
+    assert "Schema 'company_trade' exists in DEV" in output
+    assert "Migration has been created." in output
+    assert output.count("Do you want to perform another transaction?") == 1
+    (migration,) = run.workspace.store.require_ticket(Environment.DEV, "INFDBA-7")
+    assert migration.filename.endswith("__company_trade__create_table.sql")
+    assert "CREATE DATABASE" not in migration.read_text()
+    assert "USE company_trade ;" in migration.read_text()
+
+
+def test_guide_creates_a_missing_schema_only_when_confirmed(
+    run: Cli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "is_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_open_editor", lambda path: None)
+    answers = ["dev", "1", "1", "INFDBA-8", "2", "employee", "y", "n"]
+    result = run("guide", input="\n".join(answers) + "\n")
+    assert result.exit_code == 0, result.output
+    assert "Create schema 'employee' as part of this migration?" in result.output
+    (migration,) = run.workspace.store.require_ticket(Environment.DEV, "INFDBA-8")
+    assert "CREATE DATABASE IF NOT EXISTS employee ;" in migration.read_text()
+
+
+def test_new_refuses_a_missing_schema_unless_told_to_create_it(run: Cli) -> None:
+    args = ["new", "-c", "dba-main-db", "-t", "INFDBA-9", "-s", "employee",
+            "--change-type", "create_table", "--no-edit"]  # fmt: skip
+    refused = run(*args)
+    assert refused.exit_code == 1
+    assert "pass --create-schema to create it" in refused.output
+    assert not run.workspace.store.ticket_dirs(Environment.DEV, "INFDBA-9")
+
+    run.servers["primary.main.dev"].schemas = {"employee"}
+    existing = run(*args)
+    assert existing.exit_code == 0, existing.output
+    (migration,) = run.workspace.store.require_ticket(Environment.DEV, "INFDBA-9")
+    assert "CREATE DATABASE" not in migration.read_text()
+
+
+def test_new_needs_a_decision_when_dev_cannot_be_checked(run: Cli) -> None:
+    del run.servers["primary.main.dev"]
+    args = ["new", "-c", "dba-main-db", "-t", "INFDBA-9", "-s", "employee",
+            "--change-type", "create_table", "--no-edit"]  # fmt: skip
+    refused = run(*args)
+    assert refused.exit_code == 1
+    assert "could not check whether schema 'employee' exists" in refused.output
+    assert run(*args, "--no-create-schema").exit_code == 0
+
+
+def test_create_database_migrations_always_create_the_schema(run: Cli) -> None:
+    result = run(
+        "new", "-c", "dba-main-db", "-t", "INFDBA-3", "-s", "employee",
+        "--change-type", "create_database", "--no-edit",
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    (migration,) = run.workspace.store.require_ticket(Environment.DEV, "INFDBA-3")
+    assert "CREATE DATABASE IF NOT EXISTS employee ;" in migration.read_text()
 
 
 def test_ticket_prefix_comes_from_settings(run: Cli) -> None:
@@ -382,7 +444,7 @@ def test_ticket_prefix_comes_from_settings(run: Cli) -> None:
     settings_file.write_text(settings_file.read_text() + "ticket_prefix: DBAOPS\n", "utf-8")
     created = run(
         "new", "-c", "dba-main-db", "-t", "dbaops-5", "-s", "shop_dev",
-        "--change-type", "create_table", "--no-edit",
+        "--change-type", "create_table", "--no-edit", "--create-schema",
     )  # fmt: skip
     assert created.exit_code == 0, created.output
     assert "DBAOPS : DBAOPS-5" in created.output
@@ -402,3 +464,47 @@ def test_glob_characters_in_a_ticket_are_refused(
     assert result.exit_code == 1
     assert "not a valid ticket" in result.output
     assert run.executed("primary.main.dev") == []
+
+
+def test_summary_describes_files_for_a_pull_request(
+    run: Cli, write_migration: MigrationWriter
+) -> None:
+    created = write_migration(SQL)
+    dropped = write_migration(
+        "USE app_dev;\nDROP TABLE IF EXISTS old ;\n-- a ``` fence inside the SQL\n",
+        name="20250102000000__app_dev__drop_table.sql",
+    )
+    paths = [str(m.path.relative_to(run.workspace.root)) for m in (created, dropped)]
+
+    text = run("summary", *paths)
+    assert text.exit_code == 0, text.output
+    assert "DB Cluster: dba-main-db" in text.output
+    assert "DB Schema : app_dev (created by this migration)" in text.output
+    assert f"Path: {paths[1]}" in text.output
+
+    comment = run("summary", "--markdown", *paths).output
+    assert comment.startswith("<!-- schema-migrate-summary -->\n")
+    assert (
+        f"| DEV | dba-main-db | `app_dev` (new) | INFDBA-1 | `{created.filename}` | ✅ |" in comment
+    )
+    assert f"`{dropped.filename}` | ⚠️ destructive |" in comment
+    assert "- Destructive: statement 2: drop table (needs `--allow-destructive`)" in comment
+    assert "````sql\nUSE app_dev;" in comment  # the fence is longer than any run inside
+
+    by_ticket = run("summary", "-t", "INFDBA-1", "--env", "dev")
+    assert by_ticket.output == text.output
+
+
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [
+        ("README.md", "not inside the migrations folder"),
+        ("migrations/dev/x.sql", "is not migrations/<env>/<cluster>/<ticket>/<file>.sql"),
+        ("migrations/qa/c/T-1/f.sql", "'qa' is not an environment"),
+        ("migrations/dev/c/T-1/missing.sql", "does not exist"),
+    ],
+)
+def test_summary_refuses_paths_outside_migrations(run: Cli, path: str, message: str) -> None:
+    result = run("summary", path)
+    assert result.exit_code == 1
+    assert message in result.output

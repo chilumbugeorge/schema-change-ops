@@ -69,6 +69,34 @@ integration:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_COMMIT_TAG'
 
+# Posts the migration summary as a merge request note, edited on every push. Needs a project
+# access token (api scope, Reporter role) in the masked variable SCHEMA_MIGRATE_GITLAB_TOKEN.
+migration-summary:
+  extends: .python
+  stage: lint
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $SCHEMA_MIGRATE_GITLAB_TOKEN'
+      changes: [migrations/**/*]
+  variables:
+    GIT_DEPTH: 0
+  script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends git curl jq
+    - |
+      git fetch -q origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      mapfile -t files < <(git diff --name-only --diff-filter=AMR "$CI_MERGE_REQUEST_DIFF_BASE_SHA"...HEAD -- migrations/ | grep '\.sql$' || true)
+      [ "${#files[@]}" -eq 0 ] && exit 0
+      uv run schema-migrate summary --markdown "${files[@]}" > summary.md
+      api="$CI_API_V4_URL/projects/$CI_PROJECT_ID/merge_requests/$CI_MERGE_REQUEST_IID/notes"
+      auth="PRIVATE-TOKEN: $SCHEMA_MIGRATE_GITLAB_TOKEN"
+      existing=$(curl -sf -H "$auth" "$api?per_page=100" \
+        | jq -r '[.[] | select(.body | startswith("<!-- schema-migrate-summary -->"))][0].id // empty')
+      body=$(jq -Rs '{body: .}' < summary.md)
+      if [ -n "$existing" ]; then
+        curl -sf -X PUT -H "$auth" -H "Content-Type: application/json" -d "$body" "$api/$existing" > /dev/null
+      else
+        curl -sf -X POST -H "$auth" -H "Content-Type: application/json" -d "$body" "$api" > /dev/null
+      fi
+
 .docker:
   image: docker:24.0.5-dind
   services:

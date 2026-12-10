@@ -84,16 +84,16 @@ class MigrationStore:
         schema: str,
         change_type: ChangeType,
         now: datetime,
+        *,
+        create_schema: bool = True,
     ) -> Migration:
         directory = self.ticket_dir(env, target, ticket)
         path = directory / migration_filename(f"{now:%Y%m%d%H%M%S}", schema, change_type.value)
         if path.exists():
             raise MigrationExistsError(f"{path} already exists")
         directory.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            f"{_HEADER}CREATE DATABASE IF NOT EXISTS {schema} ;\nUSE {schema} ;\n",
-            encoding="utf-8",
-        )
+        create = f"CREATE DATABASE IF NOT EXISTS {schema} ;\n" if create_schema else ""
+        path.write_text(f"{_HEADER}{create}USE {schema} ;\n", encoding="utf-8")
         return Migration(env, target, ticket, path)
 
     def delete_file(self, migration: Migration) -> None:

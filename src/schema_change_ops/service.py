@@ -10,7 +10,13 @@ from functools import cached_property
 from pathlib import Path
 
 from schema_change_ops.config.credentials import CredentialProvider
-from schema_change_ops.config.inventory import Cluster, Inventory, Selection, load_inventory
+from schema_change_ops.config.inventory import (
+    Cluster,
+    Inventory,
+    Selection,
+    load_inventory,
+    resolve_endpoint,
+)
 from schema_change_ops.config.settings import Settings, load_settings
 from schema_change_ops.db.connection import Connector
 from schema_change_ops.domain.models import AlterStrategy, Engine, Environment, Migration
@@ -119,6 +125,7 @@ class MigrationService:
         self, workspace: Workspace, connector: Connector, credentials: CredentialProvider
     ) -> None:
         self._workspace = workspace
+        self._connector = connector
         settings = workspace.settings
         self._migrator = ClusterMigrator(
             settings,
@@ -126,6 +133,29 @@ class MigrationService:
             credentials,
             PtOscExecutor(settings.pt_osc, settings.metadata_database),
         )
+
+    def schema_presence(self, env: Environment, target: str, schema: str) -> dict[str, bool | str]:
+        """Per cluster: whether ``schema`` exists, or why that could not be checked."""
+        settings = self._workspace.settings
+        presence: dict[str, bool | str] = {}
+        for cluster in self._workspace.inventory.resolve_target(target):
+            if not cluster.exists_in(env):
+                continue
+            try:
+                endpoint = resolve_endpoint(cluster, env, settings.environment(env))
+                db = self._connector.connect(endpoint.primary, endpoint.port, env)
+                try:
+                    rows = db.query(
+                        "SELECT SCHEMA_NAME AS name FROM information_schema.SCHEMATA "
+                        "WHERE SCHEMA_NAME = %s",
+                        (schema,),
+                    )
+                finally:
+                    db.close()
+                presence[cluster.name] = bool(rows)
+            except Exception as exc:  # any failure only means "could not check"
+                presence[cluster.name] = str(exc) or type(exc).__name__
+        return presence
 
     def validate(
         self,

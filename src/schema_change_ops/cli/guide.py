@@ -101,10 +101,19 @@ def _create(ctx: typer.Context, _env: Environment) -> None:
     targets = [c.name for c in workspace.inventory.clusters] + list(workspace.inventory.groups)
     target = targets[_choose("Please choose a DB Cluster: ", targets)]
     ticket = _ticket(ctx)
-    schema = _ask("DB schema name e.g. company_trade", settings.validate_schema)
     change = list(ChangeType)[
         _choose("Please choose desired schema change action : ", _CHANGE_LABELS)
     ]
+    create_schema = change is ChangeType.CREATE_DATABASE
+
+    def check_schema(answer: str) -> str:
+        nonlocal create_schema
+        schema = settings.validate_schema(answer)
+        if change is not ChangeType.CREATE_DATABASE:
+            create_schema = cli.decide_create_schema(cli._state(ctx), target, schema)
+        return schema
+
+    schema = _ask("DB schema name e.g. company_trade", check_schema)
     typer.echo("\n====================================================================")
     typer.echo(" Make sure all ddl in a *.sql migration file belong to the same database.")
     typer.echo(
@@ -112,7 +121,15 @@ def _create(ctx: typer.Context, _env: Environment) -> None:
         "includes multiple databases"
     )
     typer.echo("====================================================================\n")
-    ctx.invoke(cli.new, ctx=ctx, cluster=target, ticket=ticket, schema=schema, change_type=change)
+    ctx.invoke(
+        cli.new,
+        ctx=ctx,
+        cluster=target,
+        ticket=ticket,
+        schema=schema,
+        change_type=change,
+        create_schema=create_schema,
+    )
 
 
 def _promote(ctx: typer.Context, env: Environment) -> None:

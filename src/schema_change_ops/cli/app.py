@@ -38,6 +38,7 @@ from schema_change_ops.sql.lint import Severity, lint_sql
 from schema_change_ops.sql.statements import parse_script
 from schema_change_ops.store.promotion import promote as promote_ticket
 from schema_change_ops.store.promotion import promotion_source, read_lineage
+from schema_change_ops.summary import locate, summarize, to_markdown, to_text
 
 app = typer.Typer(
     help="Safe, auditable schema migrations for fleets of MySQL and MariaDB clusters.",
@@ -228,6 +229,14 @@ def new(
     schema: Annotated[str | None, typer.Option("--schema", "-s", help="DB schema name.")] = None,
     change_type: Annotated[ChangeType | None, typer.Option("--change-type")] = None,
     edit: Annotated[bool | None, typer.Option("--edit/--no-edit")] = None,
+    create_schema: Annotated[
+        bool | None,
+        typer.Option(
+            "--create-schema/--no-create-schema",
+            help="Start the file with CREATE DATABASE IF NOT EXISTS. By default the tool checks "
+            "DEV and asks when the schema does not exist there.",
+        ),
+    ] = None,
 ) -> None:
     """Create a migration. Migrations always start in the first environment (DEV)."""
     workspace = _state(ctx).workspace
@@ -263,7 +272,14 @@ def new(
             fg=typer.colors.YELLOW,
         )
 
-    migration = workspace.store.create(env, target, ticket, schema, change_type, datetime.now())
+    if change_type is ChangeType.CREATE_DATABASE:
+        create_schema = True
+    elif create_schema is None:
+        create_schema = decide_create_schema(_state(ctx), target, schema)
+
+    migration = workspace.store.create(
+        env, target, ticket, schema, change_type, datetime.now(), create_schema=create_schema
+    )
     if edit if edit is not None else interactive:
         _open_editor(migration.path)
     engine = workspace.target_engine(target)
@@ -273,16 +289,92 @@ def new(
 
     typer.echo(f"Migration has been created. {migration.filename}")
     typer.echo("****************************************")
-    typer.echo("*COPY* THE INFO BELOW AND ADD IN YOUR MR")
+    typer.echo("MIGRATION SUMMARY")
     typer.echo("****************************************")
-    typer.echo(f"Environment: {env.value}")
-    typer.echo(f"DB Cluster: {target}")
-    typer.echo(f"DB Schema : {schema}")
-    typer.echo(f"{settings.ticket_prefix} : {ticket}")
-    typer.echo(f"Migration file: {migration.filename}")
-    typer.echo(f"Path: {migration.path.relative_to(workspace.root)}")
+    typer.echo(to_text(summarize(workspace, migration), settings.ticket_prefix))
+    typer.echo(
+        "\nCI posts this summary to your pull request when you push. Without that CI job, "
+        "run 'schema-migrate summary' and paste its output."
+    )
     order = " -> ".join(e.value.upper() for e in settings.promotion_order)
     typer.echo(f"\nPromotion order: {order}. Use 'schema-migrate promote' to move it up.")
+
+
+def decide_create_schema(state: State, target: str, schema: str) -> bool:
+    """Whether a new migration should create its schema, after checking DEV for it.
+
+    Raises when the schema is missing and the user does not want it created, so a typo in
+    the schema name never silently becomes a new, empty database.
+    """
+    env = state.workspace.settings.first_environment
+    where = f"in {env.value.upper()}"
+    presence = _service(state).schema_presence(env, target, schema)
+    missing = [name for name, found in presence.items() if found is False]
+    unknown = {name: found for name, found in presence.items() if isinstance(found, str)}
+    for name, reason in unknown.items():
+        typer.secho(
+            f"Warning: could not check whether schema '{schema}' exists on {name} {where}: "
+            f"{reason}",
+            fg=typer.colors.YELLOW,
+        )
+    interactive = is_interactive()
+    if missing:
+        typer.secho(
+            f"Schema '{schema}' does not exist on {', '.join(missing)} {where}.",
+            fg=typer.colors.YELLOW,
+        )
+        if not interactive:
+            raise InvalidInputError(
+                f"schema '{schema}' does not exist {where}; check the name, or pass "
+                "--create-schema to create it in this migration"
+            )
+        if typer.confirm(f"Create schema '{schema}' as part of this migration?", default=False):
+            return True
+        raise InvalidInputError(
+            f"schema '{schema}' will not be created; enter the name of an existing schema"
+        )
+    if unknown:
+        if not interactive:
+            raise InvalidInputError(
+                f"could not check whether schema '{schema}' exists {where}; pass "
+                "--create-schema or --no-create-schema"
+            )
+        return typer.confirm(
+            f"Add CREATE DATABASE IF NOT EXISTS {schema} to this migration?", default=False
+        )
+    typer.echo(f"Schema '{schema}' exists {where}; the migration will use it.")
+    return False
+
+
+@app.command("summary")
+@handle_errors
+def summary_command(
+    ctx: typer.Context,
+    paths: Annotated[
+        list[str] | None,
+        typer.Argument(help="Migration files. Default: every file of --ticket in --env."),
+    ] = None,
+    ticket: Annotated[str | None, typer.Option("--ticket", "-t")] = None,
+    env: EnvOption = None,
+    markdown: Annotated[
+        bool, typer.Option("--markdown", help="Print the pull request comment CI posts.")
+    ] = False,
+) -> None:
+    """Describe migration files for a reviewer: where they run, the schema, and lint results."""
+    workspace = _state(ctx).workspace
+    settings = workspace.settings
+    if paths:
+        migrations = [locate(workspace, path) for path in paths]
+    elif ticket:
+        environment = _resolve_env(env, settings)
+        migrations = workspace.store.require_ticket(environment, settings.validate_ticket(ticket))
+    else:
+        raise InvalidInputError("give migration file paths, or --ticket")
+    summaries = [summarize(workspace, migration) for migration in migrations]
+    if markdown:
+        typer.echo(to_markdown(summaries, settings.ticket_prefix), nl=False)
+        return
+    typer.echo("\n\n".join(to_text(s, settings.ticket_prefix) for s in summaries))
 
 
 @app.command("list")

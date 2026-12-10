@@ -1,0 +1,64 @@
+name: Migration summary
+
+# Posts the "info for your MR" block as a pull request comment, so nobody has to copy it.
+# One comment per pull request, edited on every push.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths: ["migrations/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  comment:
+    name: Comment migration summary
+    # A pull request from a fork gets a read-only token and cannot comment.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen --no-dev
+      - name: Summarize added and changed migration files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mapfile -t files < <(git diff --name-only --diff-filter=AMR "$BASE_SHA"...HEAD -- migrations/ | grep '\.sql$' || true)
+          if [ "${#files[@]}" -eq 0 ]; then
+            : > summary.md
+          else
+            uv run schema-migrate summary --markdown "${files[@]}" > summary.md
+          fi
+      - name: Post or update the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          marker='<!-- schema-migrate-summary -->'
+          existing=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" \
+            | head -n 1)
+          if [ ! -s summary.md ]; then
+            printf '%s\n_No migration files are added or changed any more._\n' "$marker" > summary.md
+            [ -z "$existing" ] && exit 0
+          fi
+          if [ -n "$existing" ]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$existing" -F body=@summary.md > /dev/null
+          else
+            gh pr comment "$PR" --repo "$REPO" --body-file summary.md
+          fi

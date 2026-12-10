@@ -122,9 +122,34 @@ Emergency change that cannot go through the lower environments? Use
 
 ### Online schema changes
 
-`ALTER TABLE` runs through pt-online-schema-change in UAT and PROD by default, and directly
-in DEV. Override per run with `--alter-strategy direct` or `--alter-strategy pt-osc`. In
-interactive use the tool asks, as the script did.
+Each `ALTER TABLE` is routed one statement at a time. In UAT and PROD the strategy is
+`auto`:
+
+1. The tool first runs the ALTER directly with `ALGORITHM=INSTANT` added. MySQL and MariaDB
+   accept that only when the change is a metadata-only edit, such as adding a column or
+   changing a default, so it finishes in milliseconds whatever the table size.
+2. If the server refuses INSTANT for that change (errors 1845 and 1846, and MySQL's 4092 and
+   4170), the same statement runs through pt-online-schema-change instead. Nothing was
+   changed by the refused attempt.
+3. The INSTANT attempt waits at most `instant_lock_wait_timeout_seconds` (3 by default) for
+   the table's metadata lock, because new queries on the table queue behind it while it
+   waits. If a long transaction holds the lock, the statement goes to pt-osc instead of
+   stalling the application.
+
+If you write `ALGORITHM=INSTANT` yourself the statement is treated the same way. Any other
+`ALGORITHM` (`INPLACE`, `COPY`) goes straight to pt-osc. A table rename always runs directly,
+because pt-osc cannot rebuild a table into a new name. A few ALTER forms, such as partition
+maintenance, take no `ALGORITHM` clause at all; when adding it causes a syntax error, the
+statement also goes to pt-osc. Every other error from the INSTANT attempt fails the step, as
+it would have under pt-osc.
+
+`plan` shows each ALTER as `[instant-or-pt-osc]`, and the result of `apply` and the JSON
+report show which path each one took, for example `[instant] ALTER TABLE orders ...` or
+`[pt-osc] ALTER TABLE orders ... (INSTANT refused: 1846 ...)`.
+
+DEV runs every ALTER directly. Override per run with `--alter-strategy auto`, `direct` or
+`pt-osc`. In interactive use `apply` asks which strategy to use, with the environment's
+setting as the default.
 
 The pt-osc limits are in `config/settings.yaml` under `pt_osc` and default to the values
 the script used: `--max-load` and `--critical-load` of `Threads_running=1500`,

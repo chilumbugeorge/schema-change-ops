@@ -153,3 +153,31 @@ def test_online_alter_through_pt_osc(rig: Rig) -> None:
     assert rig.server.sql("SELECT qty FROM it_dev.orders") == [{"qty": 0}]
     # --no-drop-old-table keeps the previous copy for manual clean-up, as the Bash tool did.
     assert rig.server.sql("SHOW TABLES FROM it_dev LIKE '\\_orders\\_old'")
+
+
+def test_auto_runs_instant_changes_without_pt_osc(rig: Rig) -> None:
+    rig.write(FIRST, CREATE)
+    rig.write(SECOND, "USE it_dev;\nALTER TABLE orders ADD COLUMN qty int NOT NULL DEFAULT 0;\n")
+    result = rig.apply(strategy=AlterStrategy.AUTO)
+    assert result.status is ClusterStatus.SUCCEEDED, result.error
+    assert result.files[1].steps[1].startswith("[instant] ALTER TABLE orders")
+    assert rig.server.sql("SELECT qty FROM it_dev.orders") == [{"qty": 0}]
+    # pt-osc never ran, so there is no leftover copy of the table.
+    assert rig.server.sql("SHOW TABLES FROM it_dev LIKE '\\_orders\\_old'") == []
+
+
+@pytest.mark.skipif(
+    shutil.which("pt-online-schema-change") is None, reason="pt-online-schema-change not installed"
+)
+def test_auto_falls_back_to_pt_osc_when_instant_is_refused(rig: Rig) -> None:
+    rig.write(FIRST, CREATE)
+    # Building a secondary index is never INSTANT on MySQL or MariaDB.
+    rig.write(SECOND, "USE it_dev;\nALTER TABLE orders ADD INDEX ix_note (note);\n")
+    result = rig.apply(strategy=AlterStrategy.AUTO)
+    assert result.status is ClusterStatus.SUCCEEDED, result.error
+    step = result.files[1].steps[1]
+    assert step.startswith("[pt-osc] ALTER TABLE orders"), step
+    assert "INSTANT refused: 184" in step
+    indexes = rig.server.sql("SHOW INDEX FROM it_dev.orders WHERE Key_name = 'ix_note'")
+    assert len(indexes) == 1
+    assert rig.server.sql("SHOW TABLES FROM it_dev LIKE '\\_orders\\_old'")

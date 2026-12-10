@@ -16,6 +16,8 @@ _SESSION_KINDS = {StatementKind.USE, StatementKind.SET}
 class StepAction(StrEnum):
     DIRECT = "direct"
     PT_OSC = "pt-osc"
+    INSTANT = "instant"  # only reported after execution, never planned
+    INSTANT_OR_PT_OSC = "instant-or-pt-osc"
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +61,29 @@ def _renames_table(statement: Statement) -> bool:
     return False
 
 
+def requested_algorithm(statement: Statement) -> str | None:
+    """The ``ALGORITHM=...`` value the author wrote into an ALTER TABLE, if any."""
+    words = statement.words
+    for i in alter_clause_starts(statement):
+        if words[i] == "ALGORITHM":
+            rest = [w for w in words[i + 1 : i + 3] if w not in {"", "="}]
+            return rest[0] if rest else ""
+    return None
+
+
+def _alter_action(statement: Statement, strategy: AlterStrategy) -> StepAction:
+    online = (
+        statement.kind is StatementKind.ALTER_TABLE
+        and statement.alter_spec is not None
+        and not _renames_table(statement)
+    )
+    if not online or strategy is AlterStrategy.DIRECT:
+        return StepAction.DIRECT
+    if strategy is AlterStrategy.AUTO and requested_algorithm(statement) in {None, "INSTANT"}:
+        return StepAction.INSTANT_OR_PT_OSC
+    return StepAction.PT_OSC
+
+
 def build_plan(migration: Migration, engine: Engine, strategy: AlterStrategy) -> MigrationPlan:
     text = migration.read_text()
     report = lint_sql(text, engine, migration.schema)
@@ -67,16 +92,10 @@ def build_plan(migration: Migration, engine: Engine, strategy: AlterStrategy) ->
     for statement in report.script.statements if report.script else ():
         if statement.kind is StatementKind.USE and statement.schema:
             current_schema = statement.schema
-        online = (
-            strategy is AlterStrategy.PT_OSC
-            and statement.kind is StatementKind.ALTER_TABLE
-            and statement.alter_spec is not None
-            and not _renames_table(statement)
-        )
         steps.append(
             Step(
                 statement=statement,
-                action=StepAction.PT_OSC if online else StepAction.DIRECT,
+                action=_alter_action(statement, strategy),
                 schema=statement.schema or current_schema,
             )
         )

@@ -24,7 +24,10 @@ class EnvironmentSettings(_Model):
     primary_host_template: str
     replica_host_template: str | None = None
     port: int = Field(default=3306, ge=1, le=65535)
-    alter_strategy: AlterStrategy = AlterStrategy.PT_OSC
+    alter_strategy: AlterStrategy = AlterStrategy.AUTO
+    # How long an ALGORITHM=INSTANT attempt may wait for the table's metadata lock. While it
+    # waits, new queries on the table queue behind it, so keep this short.
+    instant_lock_wait_timeout_seconds: int = Field(default=3, ge=1, le=60)
     confirm_by_typing_name: bool = False
     check_replica_lag: bool = True
     max_replica_lag_seconds: int = Field(default=3, ge=0)

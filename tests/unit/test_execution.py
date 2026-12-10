@@ -69,6 +69,27 @@ class TestPlan:
         plan = build_plan(migration, Engine.MARIADB, AlterStrategy.PT_OSC)
         assert plan.steps[1].action is StepAction.DIRECT
 
+    def test_auto_tries_instant_unless_the_author_chose_another_algorithm(
+        self, write_migration: MigrationWriter
+    ) -> None:
+        migration = write_migration(
+            "USE app_dev;\n"
+            "ALTER TABLE t ADD COLUMN IF NOT EXISTS a int;\n"
+            "ALTER TABLE t ADD COLUMN IF NOT EXISTS b int, ALGORITHM=INSTANT;\n"
+            "ALTER TABLE t ADD INDEX IF NOT EXISTS ix_a (a), ALGORITHM = INPLACE;\n"
+            "ALTER TABLE t RENAME TO t2;\n"
+            "INSERT INTO t2 VALUES (1, 2);\n"
+        )
+        plan = build_plan(migration, Engine.MARIADB, AlterStrategy.AUTO)
+        assert [step.action for step in plan.steps] == [
+            StepAction.DIRECT,
+            StepAction.INSTANT_OR_PT_OSC,
+            StepAction.INSTANT_OR_PT_OSC,
+            StepAction.PT_OSC,
+            StepAction.DIRECT,
+            StepAction.DIRECT,
+        ]
+
     def test_schema_falls_back_to_the_file_name(self, write_migration: MigrationWriter) -> None:
         plan = build_plan(
             write_migration("ALTER TABLE t ADD COLUMN IF NOT EXISTS c int"),
@@ -253,6 +274,14 @@ class Harness:
         )
 
 
+def _uat_migration(write_migration: MigrationWriter) -> None:
+    write_migration(
+        SQL.replace("app_dev", "app_test"),
+        env=Environment.UAT,
+        name="20250101000000__app_test__create_table.sql",
+    )
+
+
 @pytest.fixture
 def dev(workspace: Workspace) -> Harness:
     return Harness(workspace, FakeServer(), Environment.DEV)
@@ -420,6 +449,58 @@ class TestMigrator:
         assert result.status is ClusterStatus.FAILED
         assert "60s behind" in (result.error or "")
         assert uat.server.executed == []
+
+    def test_auto_runs_instant_alters_directly(
+        self, workspace: Workspace, write_migration: MigrationWriter
+    ) -> None:
+        uat = Harness(workspace, FakeServer(), Environment.UAT)
+        _uat_migration(write_migration)
+        uat.server.lock_wait_timeout = 50
+        result = uat.run(strategy=AlterStrategy.AUTO)
+        assert result.status is ClusterStatus.SUCCEEDED, result.error
+        assert uat.server.executed[-1] == (
+            "ALTER TABLE t ADD COLUMN IF NOT EXISTS note varchar(20), ALGORITHM=INSTANT"
+        )
+        assert uat.runner.commands == []
+        assert result.files[0].steps[-1].startswith("[instant] ALTER TABLE t")
+        # The short metadata-lock wait applies to the INSTANT attempt only.
+        assert uat.server.lock_wait_timeouts == [3, 50]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            (1846, "ALGORITHM=INSTANT is not supported. Reason: Cannot change column type"),
+            (1845, "ALGORITHM=INSTANT is not supported for this operation"),
+            (1205, "Lock wait timeout exceeded; try restarting transaction"),
+        ],
+    )
+    def test_auto_falls_back_to_pt_osc_when_instant_is_refused(
+        self, workspace: Workspace, write_migration: MigrationWriter, error: tuple[int, str]
+    ) -> None:
+        uat = Harness(workspace, FakeServer(instant_error=error), Environment.UAT)
+        _uat_migration(write_migration)
+        result = uat.run(strategy=AlterStrategy.AUTO)
+        assert result.status is ClusterStatus.SUCCEEDED, result.error
+        (command,) = uat.runner.commands
+        assert command[command.index("--alter") + 1] == "ADD COLUMN IF NOT EXISTS note varchar(20)"
+        step = result.files[0].steps[-1]
+        assert step.startswith("[pt-osc] ALTER TABLE t")
+        assert f"INSTANT refused: {error[0]}" in step
+
+    def test_auto_does_not_hide_real_errors(
+        self, workspace: Workspace, write_migration: MigrationWriter
+    ) -> None:
+        uat = Harness(
+            workspace,
+            FakeServer(instant_error=(1054, "Unknown column 'nope' in 't'")),
+            Environment.UAT,
+        )
+        _uat_migration(write_migration)
+        result = uat.run(strategy=AlterStrategy.AUTO)
+        assert result.status is ClusterStatus.FAILED
+        assert "Unknown column" in (result.error or "")
+        assert uat.runner.commands == []
+        assert uat.server.lock_wait_timeouts[-1] == uat.server.lock_wait_timeout
 
     def test_status_reports_each_file(self, dev: Harness, write_migration: MigrationWriter) -> None:
         done = write_migration(SQL)

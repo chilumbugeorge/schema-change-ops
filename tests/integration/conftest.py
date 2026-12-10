@@ -18,7 +18,7 @@ from testcontainers.community.mysql import MySqlContainer
 
 from schema_change_ops.config.credentials import Credentials
 from schema_change_ops.db.connection import PyMySQLConnector
-from schema_change_ops.domain.models import Engine, Environment, Migration
+from schema_change_ops.domain.models import AlterStrategy, Engine, Environment, Migration
 from schema_change_ops.execution.migrator import ApplyOptions, ClusterMigrator, ClusterResult
 from schema_change_ops.execution.ptosc import PtOscExecutor
 from schema_change_ops.service import Workspace
@@ -95,12 +95,14 @@ class Rig:
         path.write_text(sql, encoding="utf-8")
         return Migration(Environment.DEV, CLUSTER, self.ticket, path)
 
-    def apply(self, *, dry_run: bool = False) -> ClusterResult:
+    def apply(
+        self, *, dry_run: bool = False, strategy: AlterStrategy | None = None
+    ) -> ClusterResult:
         return self.migrator.run(
             self.workspace.inventory.cluster(CLUSTER),
             Environment.DEV,
             self.workspace.store.migrations(Environment.DEV),
-            ApplyOptions(run_id="integration", dry_run=dry_run),
+            ApplyOptions(run_id="integration", dry_run=dry_run, strategy=strategy),
         )
 
     def changelog(self, filename: str) -> dict[str, object]:

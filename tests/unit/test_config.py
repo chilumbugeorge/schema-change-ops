@@ -12,7 +12,7 @@ from schema_change_ops.config.inventory import (
     resolve_endpoint,
 )
 from schema_change_ops.config.settings import Settings, load_settings
-from schema_change_ops.domain.models import Engine, Environment
+from schema_change_ops.domain.models import AlterStrategy, Engine, Environment
 from schema_change_ops.errors import ConfigError, InvalidInputError, PromotionError
 from schema_change_ops.service import Workspace, environment_from_nomad
 
@@ -37,6 +37,17 @@ def test_shipped_configuration_is_valid() -> None:
 def test_shipped_schema_names_are_the_same_in_every_environment() -> None:
     settings = Workspace(REPO_ROOT).settings
     assert {settings.environment(env).schema_suffix for env in settings.promotion_order} == {""}
+
+
+def test_shipped_alter_strategies() -> None:
+    settings = Workspace(REPO_ROOT).settings
+    strategies = {env: settings.environment(env).alter_strategy for env in settings.promotion_order}
+    assert strategies == {
+        Environment.DEV: AlterStrategy.DIRECT,
+        Environment.UAT: AlterStrategy.AUTO,
+        Environment.PROD: AlterStrategy.AUTO,
+    }
+    assert settings.environment(Environment.PROD).instant_lock_wait_timeout_seconds == 3
 
 
 def test_shipped_hosts() -> None:

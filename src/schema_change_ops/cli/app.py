@@ -99,7 +99,7 @@ LabelFilter = Annotated[
 JsonOption = Annotated[bool, typer.Option("--json", help="Print machine-readable JSON.")]
 StrategyOption = Annotated[
     AlterStrategy | None,
-    typer.Option("--alter-strategy", help="Run ALTER TABLE directly or through pt-osc."),
+    typer.Option("--alter-strategy", help="auto (INSTANT, else pt-osc), direct or pt-osc."),
 ]
 
 
@@ -492,10 +492,12 @@ def _run(
         )
     if not dry_run:
         if strategy is None and is_interactive() and _has_alter(work):
-            direct = typer.confirm(
-                "Enter [yes] to run direct ALTER, or [no] to run with pt-osc", default=False
+            configured = settings.environment(environment).alter_strategy
+            typer.echo(
+                "How should ALTER TABLE run? auto = ALGORITHM=INSTANT when the server allows it,"
+                " otherwise pt-osc; direct = plain ALTER; pt-osc = always pt-osc"
             )
-            strategy = AlterStrategy.DIRECT if direct else AlterStrategy.PT_OSC
+            strategy = _ask_strategy(configured)
         _confirm_environment(settings, environment, confirm)
 
     if not as_json:
@@ -526,6 +528,16 @@ def _run(
             typer.echo(f"Run report: {path.relative_to(workspace.root)}")
     if not report.ok:
         raise typer.Exit(1)
+
+
+def _ask_strategy(default: AlterStrategy) -> AlterStrategy:
+    choices = "/".join(strategy.value for strategy in AlterStrategy)
+    while True:
+        answer = str(typer.prompt(f"ALTER strategy ({choices})", default=default.value))
+        try:
+            return AlterStrategy(answer.strip().lower())
+        except ValueError:
+            typer.secho(f"Error: '{answer}' is not one of {choices}", fg=typer.colors.RED)
 
 
 def _has_alter(work: list[tuple[Any, list[Migration]]]) -> bool:

@@ -11,10 +11,16 @@ from schema_change_ops.config.credentials import CredentialProvider
 from schema_change_ops.config.inventory import Cluster, ResolvedEndpoint, resolve_endpoint
 from schema_change_ops.config.settings import Settings
 from schema_change_ops.db.changelog import Changelog, ChangelogRecord, ChangelogStatus
-from schema_change_ops.db.connection import Connector, Database
+from schema_change_ops.db.connection import Connector, Database, error_code
 from schema_change_ops.domain.models import AlterStrategy, Environment, Migration
 from schema_change_ops.errors import ExecutionError, SchemaOpsError
-from schema_change_ops.execution.plan import MigrationPlan, Step, StepAction, build_plan
+from schema_change_ops.execution.plan import (
+    MigrationPlan,
+    Step,
+    StepAction,
+    build_plan,
+    requested_algorithm,
+)
 from schema_change_ops.execution.ptosc import PtOscExecutor
 from schema_change_ops.safety.checks import (
     CheckResult,
@@ -23,8 +29,21 @@ from schema_change_ops.safety.checks import (
     check_replica_lag,
     check_writable_primary,
 )
+from schema_change_ops.sql.statements import Statement
 
 logger = logging.getLogger(__name__)
+
+ER_PARSE_ERROR = 1064
+
+# Errors meaning "this ALTER cannot be done with ALGORITHM=INSTANT" (or could not get the
+# metadata lock in time). Nothing was changed, so the statement can go to pt-osc instead.
+INSTANT_REFUSED = {
+    1205,  # ER_LOCK_WAIT_TIMEOUT: metadata lock not granted within the short wait
+    1845,  # ER_ALTER_OPERATION_NOT_SUPPORTED
+    1846,  # ER_ALTER_OPERATION_NOT_SUPPORTED_REASON
+    4092,  # ER_INNODB_MAX_ROW_VERSION (MySQL: too many instant changes on the table)
+    4170,  # ER_INNODB_INSTANT_ADD_NOT_SUPPORTED_MAX_SIZE (MySQL)
+}
 
 
 class FileOutcome(StrEnum):
@@ -301,8 +320,7 @@ class ClusterMigrator:
                         "action": step.action.value,
                     },
                 )
-                self._execute(db, env, endpoint, step)
-                outcome.steps.append(describe_step(step))
+                outcome.steps.append(self._execute(db, env, endpoint, step))
                 if position >= resume:
                     changelog.progress(migration.ticket, migration.filename, position + 1)
         except Exception as exc:
@@ -325,11 +343,52 @@ class ClusterMigrator:
 
     def _execute(
         self, db: Database, env: Environment, endpoint: ResolvedEndpoint, step: Step
-    ) -> None:
+    ) -> str:
+        """Run one step and describe what was actually done."""
         statement = step.statement
         if step.action is StepAction.DIRECT:
             db.execute(statement.text)
-            return
+            return describe_step(step)
+        if step.action is StepAction.INSTANT_OR_PT_OSC:
+            refusal = self._try_instant(db, env, statement)
+            if refusal is None:
+                return f"[{StepAction.INSTANT.value}] {statement.summary}"
+            logger.info(
+                "ALGORITHM=INSTANT refused; falling back to pt-osc",
+                extra={"cluster_host": endpoint.primary, "reason": refusal},
+            )
+            self._pt_osc_alter(env, endpoint, step)
+            return f"[{StepAction.PT_OSC.value}] {statement.summary} (INSTANT refused: {refusal})"
+        self._pt_osc_alter(env, endpoint, step)
+        return describe_step(step)
+
+    def _try_instant(self, db: Database, env: Environment, statement: Statement) -> str | None:
+        """Run the ALTER with ALGORITHM=INSTANT. Returns why the server refused, or None."""
+        sql = statement.text
+        appended = requested_algorithm(statement) is None
+        if appended:
+            sql += ", ALGORITHM=INSTANT"
+        timeout = self._settings.environment(env).instant_lock_wait_timeout_seconds
+        rows = db.query("SELECT @@SESSION.lock_wait_timeout AS value")
+        previous = int(rows[0]["value"]) if rows else None
+        db.execute("SET SESSION lock_wait_timeout = %s", (timeout,))
+        try:
+            db.execute(sql)
+        except Exception as exc:
+            code = error_code(exc)
+            # A few ALTER forms (partitioning, for example) take no ALGORITHM clause at all.
+            appended_badly = appended and code == ER_PARSE_ERROR
+            if code not in INSTANT_REFUSED and not appended_badly:
+                raise
+            message = exc.args[1] if len(exc.args) > 1 else str(exc)
+            return f"{code} {message}"
+        finally:
+            if previous is not None:
+                db.execute("SET SESSION lock_wait_timeout = %s", (previous,))
+        return None
+
+    def _pt_osc_alter(self, env: Environment, endpoint: ResolvedEndpoint, step: Step) -> None:
+        statement = step.statement
         if not step.schema or not statement.table or not statement.alter_spec:
             raise ExecutionError(
                 f"cannot work out the schema and table for pt-osc: {statement.summary}"

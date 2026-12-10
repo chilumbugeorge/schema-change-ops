@@ -27,6 +27,13 @@ class Connector(Protocol):
     def connect(self, host: str, port: int, env: Environment) -> Database: ...
 
 
+def error_code(exc: BaseException) -> int | None:
+    """The MySQL/MariaDB error number carried by a driver exception, if there is one."""
+    if isinstance(exc, pymysql.MySQLError) and exc.args and isinstance(exc.args[0], int):
+        return exc.args[0]
+    return None
+
+
 class PyMySQLDatabase:
     def __init__(self, connection: pymysql.connections.Connection[pymysql.cursors.DictCursor]):
         self._connection = connection

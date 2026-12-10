@@ -6,6 +6,13 @@ promotion_order: [dev, uat, prod]
 # Schema names are the same in every environment. If a team's schemas do carry an
 # environment suffix (for example app_test in UAT), set schema_suffix per environment and
 # promotion renames schema identifiers to match.
+#
+# alter_strategy decides how each ALTER TABLE runs:
+#   auto   - try a plain ALTER with ALGORITHM=INSTANT; if the server refuses (the change is
+#            not instant, or the table's metadata lock is not granted within
+#            instant_lock_wait_timeout_seconds), run it through pt-online-schema-change
+#   pt-osc - always pt-online-schema-change
+#   direct - always a plain ALTER, however long it takes
 environments:
   dev:
     # ASSUMPTION: DEV hosts use the consul-dev domain. Correct this if DEV is named differently.
@@ -16,11 +23,13 @@ environments:
   uat:
     primary_host_template: "master.mariadb-proxy-{cluster}-dba-proxies-db.service.consul-uat"
     replica_host_template: "slave.mariadb-proxy-{cluster}-dba-proxies-db.service.consul-uat"
-    alter_strategy: pt-osc
+    alter_strategy: auto
+    instant_lock_wait_timeout_seconds: 3
   prod:
     primary_host_template: "master.mariadb-proxy-{cluster}-dba-proxies-db.service.consul"
     replica_host_template: "slave.mariadb-proxy-{cluster}-dba-proxies-db.service.consul"
-    alter_strategy: pt-osc
+    alter_strategy: auto
+    instant_lock_wait_timeout_seconds: 3
     confirm_by_typing_name: true
 
 # Jira project key of the DBA team. Migration folders and tickets look like INFDBA-1234.

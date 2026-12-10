@@ -184,6 +184,13 @@ def test_plan_then_apply_then_status_in_dev(run: Cli, write_migration: Migration
     assert json.loads(again.output)["counts"] == {"up-to-date": 1}
 
 
+def test_plan_shows_the_auto_path(run: Cli, write_migration: MigrationWriter) -> None:
+    write_migration(SQL + "ALTER TABLE t ADD COLUMN IF NOT EXISTS c int;\n")
+    planned = run("plan", "-t", "INFDBA-1", "--env", "dev", "--alter-strategy", "auto")
+    assert planned.exit_code == 0, planned.output
+    assert "[instant-or-pt-osc] ALTER TABLE t ADD COLUMN IF NOT EXISTS c int" in planned.output
+
+
 def test_full_promotion_flow_dev_uat_prod(run: Cli, write_migration: MigrationWriter) -> None:
     write_migration(SQL)
 

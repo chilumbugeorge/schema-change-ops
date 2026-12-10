@@ -29,6 +29,7 @@ class AlterStrategy(StrEnum):
 
     DIRECT = "direct"
     PT_OSC = "pt-osc"
+    AUTO = "auto"  # ALGORITHM=INSTANT when the server allows it, otherwise pt-osc
 
 
 class ChangeType(StrEnum):

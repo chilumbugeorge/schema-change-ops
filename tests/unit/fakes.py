@@ -6,6 +6,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+import pymysql
+
 from schema_change_ops.config.credentials import Credentials
 from schema_change_ops.domain.models import Environment
 from schema_change_ops.errors import ExecutionError, PreflightError
@@ -26,6 +28,10 @@ class FakeServer:
     replica_status: list[dict[str, Any]] = field(default_factory=list)
     connections: int = 0
     closed: int = 0
+    lock_wait_timeout: int = 31536000
+    lock_wait_timeouts: list[int] = field(default_factory=list)
+    instant_error: tuple[int, str] | None = None
+    schemas: set[str] = field(default_factory=set)
 
 
 class FakeDatabase:
@@ -40,6 +46,10 @@ class FakeDatabase:
             return [{"value": server.super_read_only}]
         if "read_only" in sql:
             return [{"value": server.read_only}]
+        if "information_schema.SCHEMATA" in sql:
+            return [{"name": params[0]}] if params[0] in server.schemas else []
+        if "@@SESSION.lock_wait_timeout" in sql:
+            return [{"value": server.lock_wait_timeout}]
         if "GET_LOCK" in sql:
             return [{"acquired": 0 if server.locked else 1}]
         if "RELEASE_LOCK" in sql:
@@ -58,6 +68,12 @@ class FakeDatabase:
         if "`percona`" in sql:
             self._metadata(sql, params)
             return 1
+        if sql.startswith("SET SESSION lock_wait_timeout"):
+            server.lock_wait_timeout = int(str(params[0]))
+            server.lock_wait_timeouts.append(server.lock_wait_timeout)
+            return 0
+        if server.instant_error and "ALGORITHM=INSTANT" in sql:
+            raise pymysql.err.OperationalError(*server.instant_error)
         if server.fail_on and server.fail_on in sql:
             raise ExecutionError(f"simulated failure on: {sql}")
         server.executed.append(sql)

@@ -377,6 +377,35 @@ def summary_command(
     typer.echo("\n\n".join(to_text(s, settings.ticket_prefix) for s in summaries))
 
 
+@app.command("check-promotions")
+@handle_errors
+def check_promotions(
+    ctx: typer.Context,
+    paths: Annotated[
+        list[str] | None,
+        typer.Argument(
+            help="Added, changed or deleted files; only their tickets are checked. "
+            "Default: every ticket."
+        ),
+    ] = None,
+) -> None:
+    """Fail if a migration above DEV was not promoted from the environment below. Offline."""
+    workspace = _state(ctx).workspace
+    order = " -> ".join(e.value.upper() for e in workspace.settings.promotion_order)
+    problems = workspace.promotion_problems(paths or None)
+    for folder, reasons in problems.items():
+        typer.secho(folder, fg=typer.colors.RED)
+        for reason in reasons:
+            typer.echo(f"  - {reason}")
+    if problems:
+        raise InvalidInputError(
+            f"migrations must go through {order} in sequence. Create the migration in "
+            f"{workspace.settings.first_environment.value.upper()} with 'schema-migrate new', "
+            "apply it there, then use 'schema-migrate promote'"
+        )
+    typer.echo(f"OK: promotion order {order} was followed")
+
+
 @app.command("list")
 @handle_errors
 def list_migrations(

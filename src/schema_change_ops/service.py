@@ -31,7 +31,7 @@ from schema_change_ops.execution.migrator import (
 from schema_change_ops.execution.plan import build_plan
 from schema_change_ops.execution.ptosc import PtOscExecutor
 from schema_change_ops.fleet.runner import FleetReport, FleetRunner, Listener, utc_now
-from schema_change_ops.store.promotion import gate_violations
+from schema_change_ops.store.promotion import gate_violations, promotion_problems
 from schema_change_ops.store.repository import MigrationStore
 
 NOMAD_TOOLS_NAMESPACE = "dba-tools-db"
@@ -89,6 +89,34 @@ class Workspace:
                         f"migrations/{env.value}/{target} is not a cluster or group "
                         "in the inventory"
                     )
+        return problems
+
+    def promotion_problems(self, paths: list[str] | None = None) -> dict[str, list[str]]:
+        """Migrations that skipped an environment, by folder.
+
+        With ``paths``, only the tickets those files belong to are checked, in every
+        environment: changing the DEV file of a ticket can invalidate its UAT copy.
+        """
+        root = self.store.root
+        tickets: set[tuple[str, str]] | None = None
+        if paths is not None:
+            tickets = set()
+            for path in paths:
+                try:
+                    parts = (self.root / path).resolve().relative_to(root.resolve()).parts
+                except ValueError:
+                    raise InvalidInputError(f"{path} is not inside the migrations folder") from None
+                if len(parts) >= 4:
+                    tickets.add((parts[1], parts[2]))
+        problems: dict[str, list[str]] = {}
+        for env in self.settings.promotion_order:
+            for target, ticket in self.store.tickets(env):
+                if tickets is not None and (target, ticket) not in tickets:
+                    continue
+                files = self.store.migrations(env, ticket, target)
+                found = promotion_problems(self.store, self.settings, env, files)
+                if found:
+                    problems[f"migrations/{env.value}/{target}/{ticket}"] = found
         return problems
 
     def resolve_work(

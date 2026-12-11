@@ -1,0 +1,39 @@
+name: Promotion order
+
+# Fails a pull request whose UAT or PROD migrations were not promoted from the environment
+# below. There is deliberately no `paths` filter: a required check whose workflow is skipped
+# by a filter stays pending and would block every pull request without migrations.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  promotion-order:
+    name: Promotion order
+    runs-on: ubuntu-24.04
+    steps:
+      # The merge commit and its parents; the first parent is the target branch.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen --no-dev
+      - name: Check that UAT and PROD migrations were promoted
+        run: |
+          git diff -z --name-only --no-renames HEAD^1 HEAD -- migrations/ > changed
+          mapfile -d '' -t files < changed
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No migration files changed"
+            exit 0
+          fi
+          uv run --no-dev schema-migrate check-promotions -- "${files[@]}"

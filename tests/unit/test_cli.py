@@ -508,3 +508,74 @@ def test_summary_refuses_paths_outside_migrations(run: Cli, path: str, message: 
     result = run("summary", path)
     assert result.exit_code == 1
     assert message in result.output
+
+
+def _promote_to_uat(run: Cli, ticket: str = "INFDBA-1") -> Path:
+    assert run("apply", "-t", ticket, "--env", "dev").exit_code == 0
+    assert run("promote", ticket, "--to", "uat").exit_code == 0
+    (directory,) = run.workspace.store.ticket_dirs(Environment.UAT, ticket)
+    return directory
+
+
+def test_check_promotions_accepts_dev_and_promoted_files(
+    run: Cli, write_migration: MigrationWriter
+) -> None:
+    write_migration(SQL)
+    assert run("check-promotions").exit_code == 0
+    _promote_to_uat(run)
+    result = run("check-promotions")
+    assert result.exit_code == 0, result.output
+    assert "OK: promotion order DEV -> UAT -> PROD was followed" in result.output
+
+
+@pytest.mark.parametrize(("env", "below"), [(Environment.UAT, "dev"), (Environment.PROD, "uat")])
+def test_check_promotions_fails_a_migration_that_skipped_a_step(
+    run: Cli, write_migration: MigrationWriter, env: Environment, below: str
+) -> None:
+    write_migration(SQL)  # being in DEV is not enough: it has to be promoted from there
+    skipped = write_migration(SQL, env=env)
+    result = run("check-promotions")
+    assert result.exit_code == 1
+    assert f"it was not promoted from {below}" in result.output
+    assert "must go through DEV -> UAT -> PROD in sequence" in result.output
+    comment = run("summary", "--markdown", str(skipped.path)).output
+    assert "❌" in comment
+    assert f"it was not promoted from {below}" in comment
+
+
+def test_check_promotions_looks_only_at_the_tickets_of_the_given_files(
+    run: Cli, write_migration: MigrationWriter
+) -> None:
+    write_migration(SQL, env=Environment.UAT, ticket="INFDBA-9")  # already merged, not ours
+    write_migration(SQL)
+    uat = _promote_to_uat(run)
+    paths = [
+        "migrations/dev/.gitkeep",
+        "migrations/dev/dba-main-db/INFDBA-1/20250101000000__app_dev__create_table.sql",
+        "migrations/uat/dba-main-db/INFDBA-1/promotion.yaml",
+    ]
+    assert run("check-promotions", *paths).exit_code == 0
+    assert run("check-promotions", "migrations/dev/.gitkeep").exit_code == 0
+    assert run("check-promotions").exit_code == 1
+    assert run("check-promotions", "README.md").exit_code == 1
+
+    # Deleting only the promotion record is caught through the deleted path.
+    (uat / "promotion.yaml").unlink()
+    assert "has no promotion.yaml" in run("check-promotions", paths[2]).output
+
+
+def test_check_promotions_compares_with_the_environment_below(
+    run: Cli, write_migration: MigrationWriter
+) -> None:
+    source = write_migration(SQL)
+    uat = _promote_to_uat(run)
+    changed = f"migrations/dev/dba-main-db/INFDBA-1/{source.filename}"
+    source.path.write_text(SQL + "DROP TABLE IF EXISTS t;\n", encoding="utf-8")
+    assert "changed after it was promoted" in run("check-promotions", changed).output
+    source.path.unlink()
+    assert f"{source.filename} does not exist" in run("check-promotions", changed).output
+
+    (uat / "promotion.yaml").write_text("ticket: [", encoding="utf-8")
+    broken = run("check-promotions", changed)
+    assert broken.exit_code == 1
+    assert "not a valid promotion record" in broken.output

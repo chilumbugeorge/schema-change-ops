@@ -12,6 +12,7 @@ from schema_change_ops.errors import InvalidInputError, SchemaOpsError
 from schema_change_ops.service import Workspace
 from schema_change_ops.sql.lint import Severity, lint_sql
 from schema_change_ops.sql.statements import StatementKind
+from schema_change_ops.store.promotion import promotion_problems
 
 # Marks the comment CI keeps up to date, so each push edits it instead of adding another.
 COMMENT_MARKER = "<!-- schema-migrate-summary -->"
@@ -59,6 +60,9 @@ def locate(workspace: Workspace, path: str | Path) -> Migration:
 
 def summarize(workspace: Workspace, migration: Migration) -> MigrationSummary:
     summary = MigrationSummary(migration, str(migration.path.relative_to(workspace.root)))
+    summary.errors += promotion_problems(
+        workspace.store, workspace.settings, migration.environment, [migration]
+    )
     try:
         engine = workspace.target_engine(migration.target)
     except SchemaOpsError as exc:

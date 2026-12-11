@@ -205,3 +205,46 @@ def gate_violations(
                 f"{required_source.value}"
             )
     return violations
+
+
+def promotion_problems(
+    store: MigrationStore, settings: Settings, env: Environment, migrations: list[Migration]
+) -> list[str]:
+    """What a pull request check can prove about promotion from the files alone.
+
+    This is the apply gate, plus a check that the file each copy was promoted from is still
+    in the environment below and unchanged. Whether it was executed there needs a database,
+    so ``promote`` checks that.
+    """
+    source = settings.previous(env)
+    if source is None:
+        return []
+    by_directory: dict[Path, list[Migration]] = {}
+    for migration in migrations:
+        by_directory.setdefault(migration.path.parent, []).append(migration)
+    problems: list[str] = []
+    for directory, files in by_directory.items():
+        try:
+            violations = gate_violations(store, settings, env, files)
+            lineage = read_lineage(directory)
+        except PromotionError as exc:
+            problems.append(str(exc))
+            continue
+        problems += violations
+        if violations or lineage is None:
+            continue
+        entries = {entry.file: entry for entry in lineage.entries}
+        for migration in files:
+            entry = entries[migration.filename]
+            folder = store.ticket_dir(source, migration.target, migration.ticket)
+            below = Migration(
+                source, migration.target, migration.ticket, folder / entry.source_file
+            )
+            where = f"{source.value}/{migration.target}/{migration.ticket}/{entry.source_file}"
+            if not below.path.is_file():
+                problems.append(f"{migration.filename}: its source {where} does not exist")
+            elif below.checksum() != entry.source_checksum:
+                problems.append(
+                    f"{migration.filename}: its source {where} changed after it was promoted"
+                )
+    return problems

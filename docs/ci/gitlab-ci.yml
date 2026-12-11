@@ -69,6 +69,23 @@ integration:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_COMMIT_TAG'
 
+# Fails a merge request whose UAT or PROD migrations were not promoted from the environment
+# below. Turn on "Pipelines must succeed" in the merge request settings to block the merge.
+promotion-order:
+  extends: .python
+  stage: lint
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  variables:
+    GIT_DEPTH: 0
+  script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends git
+    - |
+      git diff -z --name-only --no-renames "$CI_MERGE_REQUEST_DIFF_BASE_SHA" HEAD -- migrations/ > changed
+      mapfile -d '' -t files < changed
+      [ "${#files[@]}" -eq 0 ] && exit 0
+      uv run schema-migrate check-promotions -- "${files[@]}"
+
 # Posts the migration summary as a merge request note, edited on every push. Needs a project
 # access token (api scope, Reporter role) in the masked variable SCHEMA_MIGRATE_GITLAB_TOKEN.
 migration-summary:

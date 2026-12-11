@@ -58,6 +58,7 @@ Prefer menus? `schema-migrate guide` walks through the same actions with numbere
 | `plan` | Dry run of `apply` |
 | `apply` | Execute pending migrations |
 | `promote` | Copy a ticket to the next environment |
+| `check-promotions` | Fail if a UAT or PROD migration was not promoted from the environment below; CI runs it on pull requests |
 | `summary` | Describe migration files for a reviewer; `--markdown` prints the PR comment |
 | `inventory list`, `inventory validate` | Inspect and validate configuration |
 | `guide` | Interactive, menu driven mode |
@@ -91,6 +92,11 @@ because the changelog records how many statements completed.
 
 ## Promotion: DEV, then UAT, then PROD
 
+Every migration goes through DEV, then UAT, then PROD, in that order and without skipping a
+step. Never create or copy files under `migrations/uat/` or `migrations/prod/` by hand; use
+`promote`. The tool refuses to run a migration that skipped a step, and
+[a CI check](#promotion-order-check-on-pull-requests) fails the pull request that adds one.
+
 The order is set by `promotion_order` in `config/settings.yaml`.
 
 - `new` only writes to the first environment.
@@ -108,7 +114,8 @@ The order is set by `promotion_order` in `config/settings.yaml`.
   directly in that environment, or were edited after promotion.
 
 Emergency change that cannot go through the lower environments? Use
-`apply --override-gate "reason"`. The reason is printed and stored in the run report.
+`apply --override-gate "reason"`. The reason is printed and stored in the run report. The CI
+check has no override: merging such a file takes someone who may bypass the required check.
 
 ## Safety checks
 
@@ -241,6 +248,30 @@ GitHub Actions runs `.github/workflows/ci.yml` on every push:
 | Integration | Testcontainers against MySQL 8.0 and 8.4 and MariaDB 10.11 and 11.4, with pt-online-schema-change installed |
 | Docker image | Builds the image on every push; pushes it to `ghcr.io/<owner>/schema-change-ops` from `main` and from version tags such as `2.1.0` |
 
+### Promotion order check on pull requests
+
+`.github/workflows/promotion-order.yml` runs on every pull request and fails when a UAT or
+PROD migration was not promoted from the environment below. For every ticket the pull
+request touches, `schema-migrate check-promotions` requires that each UAT and PROD file:
+
+- has a `promotion.yaml` written by `promote`, from DEV to UAT or from UAT to PROD;
+- is listed in that record and was not edited after it was promoted;
+- still has its source file in the environment below, unchanged since the promotion.
+
+The reason also appears with a ❌ in the migration summary comment. To fix a failure, create
+the migration in DEV with `schema-migrate new`, apply it, and `promote` it one step at a time.
+
+CI has no database access, so it cannot tell whether the migration was executed in the
+environment below. `promote` checks that, unless it was run with `--attest`.
+
+A failing check only warns until it is required. To block the merge, add a rule for `main`
+under Settings > Rules > Rulesets (or Settings > Branches) that requires a pull request and the
+status check **Promotion order**. GitHub offers these rules on public repositories, and on
+private ones with a paid plan (Pro, Team or Enterprise).
+
+Only tickets the pull request touches are checked, so older files do not block new work. Run
+`schema-migrate check-promotions` without arguments to check every ticket in the repository.
+
 ### Migration summary on pull requests
 
 `.github/workflows/migration-summary.yml` runs on every pull request that touches
@@ -268,7 +299,9 @@ is not run on GitHub. To move the project to GitLab:
    the Reporter role, and store it as a masked CI/CD variable named
    `SCHEMA_MIGRATE_GITLAB_TOKEN`. The `migration-summary` job posts and updates one note on
    the merge request, as the GitHub workflow does.
-5. The image is pushed to the project's GitLab container registry
+5. The `promotion-order` job fails merge requests that skip an environment. Turn on
+   "Pipelines must succeed" in the merge request settings to block the merge.
+6. The image is pushed to the project's GitLab container registry
    (`$CI_REGISTRY_IMAGE`) instead of GHCR. `docker-compose.yml` already reads
    `CI_REGISTRY_IMAGE` and `CI_REGISTRY_IMAGE_TAG`.
 

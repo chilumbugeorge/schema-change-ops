@@ -7,6 +7,7 @@ environment or for one, without touching code. The rule catalogue itself lives i
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import Self
 
@@ -77,6 +78,10 @@ class GovernanceSettings(_Model):
     allowed_session_variables: tuple[str, ...] = DEFAULT_SESSION_VARIABLES
     # Statements the tool does not classify, allowed when they start with one of these.
     allowed_other_statements: tuple[str, ...] = DEFAULT_OTHER_STATEMENTS
+    # Names of tables, columns and indexes must match this (default: lower snake case).
+    naming_pattern: str = r"^[a-z][a-z0-9_]*$"
+    allowed_engines: tuple[str, ...] = ("InnoDB",)
+    allowed_charsets: tuple[str, ...] = ("utf8mb4",)
     rules: dict[str, RuleOverride] = {}
     environments: dict[Environment, EnvironmentGovernance] = {}
 
@@ -84,6 +89,20 @@ class GovernanceSettings(_Model):
     @classmethod
     def _lower(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(name.lower() for name in value)
+
+    @field_validator("allowed_charsets")
+    @classmethod
+    def _lower_charsets(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(name.lower() for name in value)
+
+    @field_validator("naming_pattern")
+    @classmethod
+    def _valid_pattern(cls, value: str) -> str:
+        try:
+            re.compile(value)
+        except re.error as exc:
+            raise ValueError(f"invalid naming_pattern: {exc}") from exc
+        return value
 
     @field_validator("allowed_other_statements")
     @classmethod

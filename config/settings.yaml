@@ -79,6 +79,12 @@ governance:
   # Statements the tool does not classify are errors in UAT/PROD unless they start with
   # one of these prefixes (the defaults are shown).
   # allowed_other_statements: [ANALYZE TABLE, CREATE VIEW, CREATE OR REPLACE VIEW, ALTER VIEW]
+  # Schema design rules (the defaults are shown).
+  # naming_pattern: '^[a-z][a-z0-9_]*$'
+  # allowed_engines: [InnoDB]
+  # allowed_charsets: [utf8mb4]
+  # Change a rule's severity for every environment, for example:
+  # rules: {column-comment: warning, foreign-key: error}
   rules: {}
   environments:
     uat:

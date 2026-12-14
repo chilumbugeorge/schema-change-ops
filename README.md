@@ -232,6 +232,7 @@ environment. The same rules run in three places:
 
 | Rule | Default | What it catches |
 | --- | --- | --- |
+| `syntax` | error | A typo in the leading keywords (`CRATE TABLE`, `ALTR TABLE`) or a CREATE TABLE/INSERT/UPDATE/DELETE that does not parse |
 | `set-global` | error | `SET GLOBAL`, `SET PERSIST`, `@@global.` |
 | `binlog-disabled` | error | Any change to `sql_log_bin`; replicas would miss the change |
 | `session-variable` | warning | `SET` of a session variable outside `allowed_session_variables` |
@@ -241,6 +242,17 @@ environment. The same rules run in three places:
 | `unclassified-statement` | warning in DEV, error in UAT/PROD | Statements the tool does not recognise, outside `allowed_other_statements` |
 | `blocking-alter` | warning in DEV, error in UAT/PROD | `ALGORITHM=COPY`, `LOCK=SHARED`, `LOCK=EXCLUSIVE` |
 | `column-type-change` | warning | `MODIFY`/`CHANGE COLUMN`: a table rebuild that can truncate data |
+| `primary-key` | error | A new table without a `PRIMARY KEY` |
+| `storage-engine` | error | `ENGINE=` outside `allowed_engines` (default `InnoDB`) |
+| `character-set` | warning in DEV, error in UAT/PROD | A schema, table or column charset/collation outside `allowed_charsets` (default `utf8mb4`) |
+| `naming` | warning | Table, column or index names that break `naming_pattern` (default lower snake case), and unnamed indexes |
+| `float-type` | warning | `FLOAT`/`DOUBLE` columns; use `DECIMAL` for exact values |
+| `timestamp-type` | info | `TIMESTAMP` columns, which end in 2038; consider `DATETIME` |
+| `auto-increment-type` | warning | `AUTO_INCREMENT` on a signed or small integer |
+| `foreign-key` | warning | `FOREIGN KEY` constraints, which pt-online-schema-change handles poorly |
+| `column-comment` | off (opt in) | A new column without `COMMENT` |
+| `not-null-default` | warning | A column added `NOT NULL` without a `DEFAULT` |
+| `insert-column-list` | warning | `INSERT` without a column list |
 | `alter-strategy` | error | An ALTER strategy outside the environment's `allowed_alter_strategies` |
 | `clean-checkout` | error | `apply` from uncommitted files, or from a commit not on `origin/main`, where `require_clean_checkout` is set |
 
@@ -248,6 +260,10 @@ A rule with a waiver never fails lint or the pull request check: it only stops a
 accidental apply, and the run report records the waiver. Teams tune everything in the
 `governance` block of `config/settings.yaml`, for all environments or for one, without code
 changes. A rule name the tool does not know is a configuration error.
+
+The schema design rules read `naming_pattern`, `allowed_engines` and `allowed_charsets`
+from the same block. The `syntax` rule catches typos and statements that do not parse, but
+the database stays the final judge of syntax: always apply to DEV first.
 
 The shipped configuration allows only `auto` and `pt-osc` in UAT and PROD, and requires a
 clean checkout of `origin/main` there. Run `git fetch` before applying a freshly merged

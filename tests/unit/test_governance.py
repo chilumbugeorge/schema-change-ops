@@ -338,3 +338,115 @@ class TestCli:
 @pytest.fixture
 def run(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> Cli:
     return Cli(workspace, monkeypatch)
+
+
+VALID_MARIADB_AND_MYSQL = [
+    "CREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY)",
+    "CREATE OR REPLACE TABLE t (id int PRIMARY KEY)",
+    "CREATE TABLE t2 LIKE t",
+    "ALTER TABLE t ADD COLUMN IF NOT EXISTS note varchar(20) NULL",
+    "ALTER TABLE t DROP COLUMN IF EXISTS a",
+    "ALTER TABLE t DROP PARTITION p0",
+    "ALTER TABLE t ADD INDEX IF NOT EXISTS i (a)",
+    "ALTER TABLE t DROP INDEX IF EXISTS i",
+    "ALTER TABLE t MODIFY COLUMN IF EXISTS a bigint NOT NULL",
+    "ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+    "CREATE UNIQUE INDEX i ON t (a) ALGORITHM=INPLACE LOCK=NONE",
+    "DROP INDEX IF EXISTS i ON t",
+    "RENAME TABLE a TO b, c TO d",
+    "REPLACE INTO t (a) VALUES (1)",
+    "INSERT INTO t (a) VALUES (1) ON DUPLICATE KEY UPDATE a = VALUES(a)",
+    "UPDATE t SET a = 1 WHERE id = 2 LIMIT 100",
+    "DELETE FROM t WHERE id = 1 LIMIT 10",
+    "CREATE USER IF NOT EXISTS 'a'@'%' IDENTIFIED VIA ed25519 USING PASSWORD('x')",
+    "GRANT SELECT, INSERT ON db.* TO 'a'@'%'",
+]
+
+
+class TestSyntaxAndSchemaRules:
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "CRATE TABLE tb1 (id int)",
+            "ALTR TABLE t ADD c int",
+            "CREATE TABL t (id int)",
+            "INSERT INTO t (a) VALUES (1",
+            "DELETE t WHERE",
+        ],
+    )
+    def test_typos_are_syntax_errors_everywhere(self, sql: str) -> None:
+        for env in Environment:
+            assert rules(sql, env) == ["syntax:error"]
+
+    @pytest.mark.parametrize("sql", VALID_MARIADB_AND_MYSQL)
+    def test_valid_statements_are_not_syntax_errors(self, sql: str) -> None:
+        assert "syntax:error" not in rules(sql)
+
+    def test_a_well_designed_table_passes(self) -> None:
+        sql = (
+            "CREATE TABLE IF NOT EXISTS orders ("
+            " id bigint unsigned NOT NULL AUTO_INCREMENT COMMENT 'id',"
+            " amount decimal(12,2) NOT NULL DEFAULT 0 COMMENT 'total',"
+            " created_at datetime NOT NULL COMMENT 'created',"
+            " PRIMARY KEY (id), KEY idx_created_at (created_at)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        )
+        assert rules(sql) == []
+
+    @pytest.mark.parametrize(
+        ("sql", "expected"),
+        [
+            ("CREATE TABLE t (a int)", "primary-key:error"),
+            ("CREATE TABLE t (id int PRIMARY KEY) ENGINE=MyISAM", "storage-engine:error"),
+            ("CREATE TABLE t (id int PRIMARY KEY) CHARSET=utf8", "character-set:error"),
+            ("CREATE TABLE t (id int PRIMARY KEY) COLLATE=latin1_swedish_ci", "character-set:error"),  # noqa: E501
+            ("CREATE DATABASE d DEFAULT CHARACTER SET latin1", "character-set:error"),
+            ("CREATE TABLE t (id int PRIMARY KEY, n varchar(9) CHARACTER SET latin1)", "character-set:error"),  # noqa: E501
+            ("CREATE TABLE Orders (id int PRIMARY KEY)", "naming:warning"),
+            ("ALTER TABLE t ADD COLUMN NoteText varchar(9) NULL", "naming:warning"),
+            ("CREATE TABLE t (id int PRIMARY KEY, a int, KEY (a))", "naming:warning"),
+            ("CREATE TABLE t (id int PRIMARY KEY, price double)", "float-type:warning"),
+            ("ALTER TABLE t ADD COLUMN price float NULL", "float-type:warning"),
+            ("CREATE TABLE t (id int PRIMARY KEY, at timestamp)", "timestamp-type:info"),
+            ("CREATE TABLE t (id int NOT NULL AUTO_INCREMENT PRIMARY KEY)", "auto-increment-type:warning"),  # noqa: E501
+            ("CREATE TABLE t (id smallint unsigned AUTO_INCREMENT PRIMARY KEY)", "auto-increment-type:warning"),  # noqa: E501
+            ("CREATE TABLE c (id int PRIMARY KEY, p int, FOREIGN KEY (p) REFERENCES p(id))", "foreign-key:warning"),  # noqa: E501
+            ("ALTER TABLE t ADD COLUMN flag int NOT NULL", "not-null-default:warning"),
+            ("INSERT INTO t VALUES (1)", "insert-column-list:warning"),
+        ],
+    )  # fmt: skip
+    def test_schema_rule_fires(self, sql: str, expected: str) -> None:
+        assert expected in rules(sql)
+
+    def test_charset_is_a_warning_in_dev(self) -> None:
+        sql = "CREATE TABLE t (id int PRIMARY KEY) CHARSET=utf8"
+        assert rules(sql, Environment.DEV) == ["character-set:warning"]
+
+    def test_column_comments_are_opt_in(self) -> None:
+        sql = "CREATE TABLE t (id bigint unsigned PRIMARY KEY)"
+        assert rules(sql) == []
+        governance = GovernanceSettings.model_validate(
+            {"rules": {"column-comment": {"severity": "warning"}}}
+        )
+        found = script_findings(parse_script(sql), Environment.PROD, governance)
+        assert [f.rule for f in found] == ["column-comment"]
+
+    def test_teams_set_their_own_standards(self) -> None:
+        governance = GovernanceSettings.model_validate(
+            {
+                "naming_pattern": "^[A-Z][A-Za-z0-9]*$",
+                "allowed_engines": ["InnoDB", "Aria"],
+                "allowed_charsets": ["utf8mb4", "latin1"],
+            }
+        )
+        sql = (
+            "CREATE TABLE Orders (Id bigint unsigned PRIMARY KEY, Name varchar(9) "
+            "CHARACTER SET latin1) ENGINE=Aria"
+        )
+        assert script_findings(parse_script(sql), Environment.PROD, governance) == []
+
+    def test_a_typo_fails_policy_check(self, run: Cli, write_migration: MigrationWriter) -> None:
+        bad = write_migration("USE app_dev;\nCRATE TABLE tb1 (id int);\n")
+        result = run("policy", "check", str(bad.path.relative_to(run.workspace.root)))
+        assert result.exit_code == 1
+        assert "ERROR syntax (statement 2): 'crate' does not start a SQL statement" in result.output

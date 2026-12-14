@@ -17,7 +17,9 @@ from tests.conftest import MigrationWriter
 
 NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 SQL = (
-    "CREATE DATABASE IF NOT EXISTS app_dev;\nUSE app_dev;\nCREATE TABLE IF NOT EXISTS t (id int);\n"
+    "CREATE DATABASE IF NOT EXISTS app_dev;\n"
+    "USE app_dev;\n"
+    "CREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY);\n"
 )
 
 
@@ -244,7 +246,10 @@ def test_without_suffixes_promotion_keeps_schema_names(
         .replace("schema_suffix: _test", ""),
         encoding="utf-8",
     )
-    sql = "CREATE DATABASE IF NOT EXISTS app;\nUSE app;\nCREATE TABLE IF NOT EXISTS t (id int);\n"
+    sql = (
+        "CREATE DATABASE IF NOT EXISTS app;\nUSE app;\n"
+        "CREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY);\n"
+    )
     source = write_migration(sql, name="20250101000000__app__create_table.sql")
     do_promote(workspace, Environment.UAT)
     do_promote(workspace, Environment.PROD)

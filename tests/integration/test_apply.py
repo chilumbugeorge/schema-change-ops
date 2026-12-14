@@ -51,7 +51,7 @@ def test_failure_is_recorded_and_resumes_without_repeating_statements(rig: Rig) 
     assert (row["status"], row["statements_done"]) == ("Failed", 4)
     assert "missing_table" in str(row["error"])
 
-    rig.server.sql("CREATE TABLE it_dev.missing_table (id int)")
+    rig.server.sql("CREATE TABLE it_dev.missing_table (id int PRIMARY KEY)")
     resumed = rig.apply()
     assert resumed.status is ClusterStatus.SUCCEEDED, resumed.error
     # Statement 4 (the first INSERT) ran once only, even though it has no guard.
@@ -112,7 +112,7 @@ def test_changelog_written_by_the_bash_tool_is_upgraded_in_place(rig: Rig) -> No
     rig.write(
         SECOND,
         "CREATE DATABASE IF NOT EXISTS it_dev;\nUSE it_dev;\n"
-        "CREATE TABLE IF NOT EXISTS extra (id int);\n",
+        "CREATE TABLE IF NOT EXISTS extra (id int PRIMARY KEY);\n",
     )
     result = rig.apply()
     assert result.status is ClusterStatus.SUCCEEDED, result.error

@@ -10,7 +10,7 @@ from enum import StrEnum
 from schema_change_ops.config.credentials import CredentialProvider
 from schema_change_ops.config.inventory import Cluster, ResolvedEndpoint, resolve_endpoint
 from schema_change_ops.config.settings import Settings
-from schema_change_ops.db.changelog import Changelog, ChangelogRecord, ChangelogStatus
+from schema_change_ops.db.changelog import Audit, Changelog, ChangelogRecord, ChangelogStatus
 from schema_change_ops.db.connection import Connector, Database, error_code
 from schema_change_ops.domain.models import AlterStrategy, Environment, Migration, checksum_text
 from schema_change_ops.errors import ExecutionError, SchemaOpsError
@@ -74,6 +74,9 @@ class ApplyOptions:
     dry_run: bool = False
     allow_destructive: bool = False
     strategy: AlterStrategy | None = None
+    # Recorded in the changelog and its history for every file this run touches.
+    git_sha: str | None = None
+    gate_override: str | None = None
 
 
 @dataclass(slots=True)
@@ -325,7 +328,13 @@ class ClusterMigrator:
             checksum=plan.checksum,
             statements_done=resume,
             run_id=options.run_id,
+            audit=Audit(
+                git_sha=options.git_sha,
+                override_reason=options.gate_override,
+                waived_rules=self._waived_rules(plan, env, options),
+            ),
         )
+        done = resume
         started = time.monotonic()
         outcome = FileResult(migration.filename, migration.ticket, FileOutcome.APPLIED)
         try:
@@ -345,7 +354,8 @@ class ClusterMigrator:
                 )
                 outcome.steps.append(self._execute(db, env, endpoint, step))
                 if position >= resume:
-                    changelog.progress(migration.ticket, migration.filename, position + 1)
+                    done = position + 1
+                    changelog.progress(migration.ticket, migration.filename, done)
         except Exception as exc:
             outcome.outcome = FileOutcome.FAILED
             outcome.detail = str(exc)
@@ -356,13 +366,31 @@ class ClusterMigrator:
                 ChangelogStatus.FAILED,
                 outcome.duration_ms,
                 str(exc),
+                run_id=options.run_id,
+                statements_done=done,
             )
             return outcome
         outcome.duration_ms = int((time.monotonic() - started) * 1000)
         changelog.finish(
-            migration.ticket, migration.filename, ChangelogStatus.EXECUTED, outcome.duration_ms
+            migration.ticket,
+            migration.filename,
+            ChangelogStatus.EXECUTED,
+            outcome.duration_ms,
+            run_id=options.run_id,
+            statements_done=done,
         )
         return outcome
+
+    def _waived_rules(
+        self, plan: MigrationPlan, env: Environment, options: ApplyOptions
+    ) -> tuple[str, ...]:
+        findings = script_findings(
+            plan.lint.script,
+            env,
+            self._settings.governance,
+            allow_destructive=options.allow_destructive,
+        )
+        return tuple(dict.fromkeys(f.rule for f in findings if f.waived))
 
     def _execute(
         self, db: Database, env: Environment, endpoint: ResolvedEndpoint, step: Step

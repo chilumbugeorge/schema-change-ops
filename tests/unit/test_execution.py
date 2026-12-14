@@ -374,6 +374,13 @@ class TestMigrator:
             "INSERT INTO t VALUES (1)",
         ]
         assert dev.server.rows[("INFDBA-1", migration.filename)]["status"] == "Executed"
+        # The changelog row was overwritten; the history keeps both attempts.
+        attempts = [
+            (h["status"], h["resumed_at_statement"], h["statements_done"], bool(h["error"]))
+            for h in dev.server.history
+            if h["migration_file"] == migration.filename
+        ]
+        assert attempts == [("Failed", 0, 3, True), ("Executed", 3, 4, False)]
 
     def test_read_only_primary_is_refused_before_any_change(
         self, dev: Harness, write_migration: MigrationWriter
@@ -541,7 +548,16 @@ class TestMigrator:
 def test_bootstrap_adds_missing_columns_to_a_legacy_table() -> None:
     server = FakeServer(columns=["id", "infdba", "migration_file", "status"])
     Changelog(FakeDatabase(server), "percona").bootstrap()
-    assert server.columns[4:] == ["checksum", "statements_done", "duration_ms", "error", "run_id"]
+    assert server.columns[4:] == [
+        "checksum",
+        "statements_done",
+        "duration_ms",
+        "error",
+        "run_id",
+        "git_sha",
+        "override_reason",
+        "waived_rules",
+    ]
     before = list(server.columns)
     Changelog(FakeDatabase(server), "percona").bootstrap()
     assert server.columns == before

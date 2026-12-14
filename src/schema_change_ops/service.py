@@ -325,6 +325,8 @@ class MigrationService:
             dry_run=dry_run,
             allow_destructive=allow_destructive,
             strategy=strategy,
+            git_sha=git_sha,
+            gate_override=gate_override,
         )
         files = {cluster.name: migrations for cluster, migrations in work}
         policy = self._workspace.settings.fleet

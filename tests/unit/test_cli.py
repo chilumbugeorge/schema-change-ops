@@ -579,3 +579,24 @@ def test_check_promotions_compares_with_the_environment_below(
     broken = run("check-promotions", changed)
     assert broken.exit_code == 1
     assert "not a valid promotion record" in broken.output
+
+
+def test_apply_records_audit_fields(run: Cli, write_migration: MigrationWriter) -> None:
+    migration = write_migration(
+        "USE app;\nDROP TABLE IF EXISTS old_t;\n",
+        env=Environment.UAT,
+        name="20250101000000__app__drop_table.sql",
+    )
+    result = run(
+        "apply", "-t", "INFDBA-1", "--env", "uat", "--cluster", "dba-main-db",
+        "--allow-destructive", "--override-gate", "hotfix INFDBA-9",
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    server = run.servers["primary.main.uat"]
+    row = server.rows[("INFDBA-1", migration.filename)]
+    assert row["override_reason"] == "hotfix INFDBA-9"
+    assert row["waived_rules"] == "destructive"
+    (attempt,) = server.history
+    assert attempt["status"] == "Executed"
+    assert attempt["executed_by"] == "dba"
+    assert attempt["override_reason"] == "hotfix INFDBA-9"

@@ -280,10 +280,37 @@ Inside the `dba-tools-db` Nomad namespace the environment is taken from
 
 ## The changelog table
 
+Every environment has its own `percona` schema, so each changelog records what ran in
+that environment. DBAs apply from the gateway machine with their own database login, so
+`executed_by` names the person.
+
 `percona.SCHEMA_CHANGELOG` keeps its original columns and unique key, so rows written by
-the script still count. The tool adds five columns the first time it runs on a cluster:
-`checksum`, `statements_done`, `duration_ms`, `error` and `run_id`. `status` is `Started`,
-`Executed` or `Failed`.
+the script still count. It holds one row per file, with the latest attempt. The tool adds
+these columns the first time it runs on a cluster; nobody fills them in by hand:
+
+| Column | Filled with |
+| --- | --- |
+| `checksum` | SHA-256 of the file, to refuse files edited after they ran |
+| `statements_done` | Statements completed, so a failed run resumes where it stopped |
+| `duration_ms`, `error` | How long the file took, and why it failed |
+| `run_id` | The run, matching the run report in `reports/` |
+| `git_sha` | The commit the run came from (always merged `main` in UAT and PROD); `NULL` outside a git checkout |
+| `override_reason` | The `--override-gate` reason, when the promotion gate was overridden |
+| `waived_rules` | Governance rules waived for the file, for example `destructive` for `--allow-destructive` |
+
+`status` is `Started`, `Executed` or `Failed`.
+
+`percona.SCHEMA_CHANGELOG_HISTORY` is append-only: one row per attempt at a file, with
+the same audit fields, the statement it resumed from, and `started_at` and `finished_at`.
+A retry overwrites the changelog row but adds a history row, so failed attempts and
+granted exceptions stay on record:
+
+```sql
+SELECT started_at, executed_by, status, resumed_at_statement, statements_done, error
+FROM percona.SCHEMA_CHANGELOG_HISTORY
+WHERE infdba = 'INFDBA-1234' AND migration_file = '20261210180614__employee__create_table.sql'
+ORDER BY id;
+```
 
 ## CI/CD
 

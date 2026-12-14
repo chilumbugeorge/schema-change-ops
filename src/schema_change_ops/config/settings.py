@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from schema_change_ops.domain.models import AlterStrategy, Environment
 from schema_change_ops.errors import ConfigError, InvalidInputError, PromotionError
+from schema_change_ops.governance.settings import GovernanceSettings
 
 
 class _Model(BaseModel):
@@ -28,6 +29,8 @@ class EnvironmentSettings(_Model):
     # How long an ALGORITHM=INSTANT attempt may wait for the table's metadata lock. While it
     # waits, new queries on the table queue behind it, so keep this short.
     instant_lock_wait_timeout_seconds: int = Field(default=3, ge=1, le=60)
+    # How long any DDL may wait for a table's metadata lock before it gives up.
+    ddl_lock_wait_timeout_seconds: int = Field(default=10, ge=1, le=3600)
     confirm_by_typing_name: bool = False
     check_replica_lag: bool = True
     max_replica_lag_seconds: int = Field(default=3, ge=0)
@@ -82,6 +85,7 @@ class Settings(_Model):
     connect_timeout_seconds: int = Field(default=10, ge=1)
     pt_osc: PtOscPolicy = PtOscPolicy()
     fleet: FleetPolicy = FleetPolicy()
+    governance: GovernanceSettings = GovernanceSettings()
 
     @field_validator("ticket_pattern", "schema_pattern")
     @classmethod

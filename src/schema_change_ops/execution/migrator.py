@@ -12,16 +12,21 @@ from schema_change_ops.config.inventory import Cluster, ResolvedEndpoint, resolv
 from schema_change_ops.config.settings import Settings
 from schema_change_ops.db.changelog import Changelog, ChangelogRecord, ChangelogStatus
 from schema_change_ops.db.connection import Connector, Database, error_code
-from schema_change_ops.domain.models import AlterStrategy, Environment, Migration
+from schema_change_ops.domain.models import AlterStrategy, Environment, Migration, checksum_text
 from schema_change_ops.errors import ExecutionError, SchemaOpsError
 from schema_change_ops.execution.plan import (
     MigrationPlan,
     Step,
     StepAction,
     build_plan,
+    is_index_only,
+    online_index_sql,
+    pt_osc_spec,
     requested_algorithm,
 )
 from schema_change_ops.execution.ptosc import PtOscExecutor
+from schema_change_ops.governance.policy import script_findings
+from schema_change_ops.governance.settings import GovernanceSettings
 from schema_change_ops.safety.checks import (
     CheckResult,
     advisory_lock,
@@ -52,6 +57,7 @@ class FileOutcome(StrEnum):
     PENDING = "pending"
     FAILED = "failed"
     BLOCKED = "blocked"
+    DRIFTED = "drifted"  # recorded as executed, but the file has changed since
 
 
 class ClusterStatus(StrEnum):
@@ -94,13 +100,23 @@ class ClusterResult:
         return self.status in {ClusterStatus.FAILED, ClusterStatus.ABORTED}
 
 
-def static_problems(plan: MigrationPlan, *, allow_destructive: bool) -> list[str]:
-    """Problems found by reading the file alone, before any connection is made."""
+def static_problems(
+    plan: MigrationPlan,
+    env: Environment,
+    governance: GovernanceSettings,
+    *,
+    allow_destructive: bool,
+) -> list[str]:
+    """Problems found by reading the file alone, before any connection is made.
+
+    Lint errors always block. Governance rules block at the severity configured for
+    ``env``; rules waived by ``--allow-destructive`` stop blocking when it is passed.
+    """
     problems = [str(finding) for finding in plan.lint.errors]
-    if plan.lint.destructive and not allow_destructive:
-        problems.append(
-            "destructive statements need --allow-destructive: " + "; ".join(plan.lint.destructive)
-        )
+    findings = script_findings(
+        plan.lint.script, env, governance, allow_destructive=allow_destructive
+    )
+    problems += [str(finding) for finding in findings if finding.blocks_apply]
     return problems
 
 
@@ -155,7 +171,9 @@ class ClusterMigrator:
         plans = [build_plan(migration, cluster.engine, strategy) for migration in migrations]
         blocked = False
         for plan in plans:
-            problems = static_problems(plan, allow_destructive=options.allow_destructive)
+            problems = static_problems(
+                plan, env, self._settings.governance, allow_destructive=options.allow_destructive
+            )
             if problems:
                 blocked = True
                 result.files.append(
@@ -255,6 +273,11 @@ class ClusterMigrator:
             return
 
         changelog.bootstrap()
+        # Every DDL waits at most this long for a metadata lock. While a DDL waits, new
+        # queries on the table queue behind it, so a long wait is an outage.
+        db.execute(
+            "SET SESSION lock_wait_timeout = %s", (env_settings.ddl_lock_wait_timeout_seconds,)
+        )
         user = self._credentials.credentials(env).user
         for position, (plan, record) in enumerate(todo):
             file_result = self._apply(db, env, endpoint, changelog, plan, record, user, options)
@@ -347,6 +370,10 @@ class ClusterMigrator:
         """Run one step and describe what was actually done."""
         statement = step.statement
         if step.action is StepAction.DIRECT:
+            if is_index_only(statement):
+                sql = online_index_sql(statement, step.original or statement)
+                db.execute(sql)
+                return f"[{StepAction.DIRECT.value}] {' '.join(sql.split())[:120]}"
             db.execute(statement.text)
             return describe_step(step)
         if step.action is StepAction.INSTANT_OR_PT_OSC:
@@ -398,7 +425,7 @@ class ClusterMigrator:
             endpoint,
             step.schema,
             statement.table,
-            statement.alter_spec,
+            pt_osc_spec(statement),
         )
 
     def status(
@@ -419,8 +446,10 @@ class ClusterMigrator:
             pending = False
             for migration in migrations:
                 record = changelog.get(migration.ticket, migration.filename) if known else None
+                checksum = checksum_text(migration.read_text())
                 if record is not None and record.executed:
-                    outcome = FileOutcome.ALREADY_EXECUTED
+                    drifted = record.checksum is not None and record.checksum != checksum
+                    outcome = FileOutcome.DRIFTED if drifted else FileOutcome.ALREADY_EXECUTED
                 elif record is not None and record.status == ChangelogStatus.FAILED:
                     outcome = FileOutcome.FAILED
                 else:

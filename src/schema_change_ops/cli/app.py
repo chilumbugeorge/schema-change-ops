@@ -26,6 +26,12 @@ from schema_change_ops.domain.models import AlterStrategy, ChangeType, Environme
 from schema_change_ops.errors import InvalidInputError, PromotionError, SchemaOpsError
 from schema_change_ops.execution.migrator import ClusterResult
 from schema_change_ops.fleet.runner import FleetReport
+from schema_change_ops.governance.policy import (
+    PolicyFinding,
+    checkout_state,
+    describe_rules,
+    script_findings,
+)
 from schema_change_ops.observability.logging import configure_logging
 from schema_change_ops.service import (
     MigrationService,
@@ -49,6 +55,11 @@ inventory_app = typer.Typer(
     help="Inspect and validate the cluster inventory.", no_args_is_help=True
 )
 app.add_typer(inventory_app, name="inventory")
+policy_app = typer.Typer(
+    help="Central governance rules: see them, and check migration files against them.",
+    no_args_is_help=True,
+)
+app.add_typer(policy_app, name="policy")
 
 
 @dataclass
@@ -521,12 +532,19 @@ def lint(
             migration.path.write_text(make_idempotent(report.script, engine), encoding="utf-8")
             report = lint_sql(migration.read_text(), engine, migration.schema)
             typer.echo(f"fixed {migration.filename}")
+        policy = script_findings(report.script, environment, workspace.settings.governance)
         typer.echo(f"{migration.target}/{migration.ticket}/{migration.filename} [{engine.value}]")
         for finding in report.findings:
             typer.echo(f"  {finding}")
-        if not report.findings:
+        for policy_finding in policy:
+            typer.echo(f"  {policy_finding}")
+        if not report.findings and not policy:
             typer.echo("  ok")
-        failed = failed or any(f.severity is Severity.ERROR for f in report.findings)
+        failed = (
+            failed
+            or any(f.severity is Severity.ERROR for f in report.findings)
+            or any(f.blocks_review for f in policy)
+        )
     if failed:
         raise typer.Exit(1)
 
@@ -603,6 +621,27 @@ def _run(
     overridden = service.check_gate(environment, work, override_gate)
     for violation in overridden:
         typer.secho(f"GATE OVERRIDDEN ({override_gate}): {violation}", fg=typer.colors.YELLOW)
+    if not dry_run and strategy is None and is_interactive() and _has_alter(work):
+        configured = settings.environment(environment).alter_strategy
+        allowed = settings.governance.environment(environment).allowed_alter_strategies
+        typer.echo(
+            "How should ALTER TABLE run? auto = ALGORITHM=INSTANT when the server allows it,"
+            " otherwise pt-osc; direct = plain ALTER; pt-osc = always pt-osc"
+        )
+        strategy = _ask_strategy(configured, allowed)
+    controls = settings.governance.environment(environment)
+    checkout = checkout_state(workspace.root, settings.governance)
+    policy = service.run_policy(
+        environment,
+        work,
+        strategy=strategy,
+        allow_destructive=allow_destructive,
+        checkout=checkout if controls.require_clean_checkout else None,
+    )
+    if not as_json:
+        for finding in policy:
+            colour = typer.colors.YELLOW if finding.waived else None
+            typer.secho(f"governance: {finding}", fg=colour)
     problems = service.validate(
         environment, work, strategy=strategy, allow_destructive=allow_destructive
     )
@@ -612,13 +651,6 @@ def _run(
             + "\n  - ".join(problems)
         )
     if not dry_run:
-        if strategy is None and is_interactive() and _has_alter(work):
-            configured = settings.environment(environment).alter_strategy
-            typer.echo(
-                "How should ALTER TABLE run? auto = ALGORITHM=INSTANT when the server allows it,"
-                " otherwise pt-osc; direct = plain ALTER; pt-osc = always pt-osc"
-            )
-            strategy = _ask_strategy(configured)
         _confirm_environment(settings, environment, confirm)
 
     if not as_json:
@@ -638,6 +670,9 @@ def _run(
         max_failures=max_failures,
         gate_override=override_gate if overridden else None,
         listener=None if as_json else _print_cluster,
+        operator=_operator(),
+        git_sha=checkout.sha,
+        findings=policy,
     )
     if as_json:
         typer.echo(json.dumps(report.to_dict(), indent=2, default=str))
@@ -651,14 +686,24 @@ def _run(
         raise typer.Exit(1)
 
 
-def _ask_strategy(default: AlterStrategy) -> AlterStrategy:
-    choices = "/".join(strategy.value for strategy in AlterStrategy)
+def _operator() -> str:
+    """The person behind a run: SCHEMA_MIGRATE_OPERATOR in CI, else the login name."""
+    return os.environ.get("SCHEMA_MIGRATE_OPERATOR") or getpass.getuser()
+
+
+def _ask_strategy(default: AlterStrategy, allowed: tuple[AlterStrategy, ...] = ()) -> AlterStrategy:
+    options = allowed or tuple(AlterStrategy)
+    choices = "/".join(strategy.value for strategy in options)
+    suggested = default if default in options else options[0]
     while True:
-        answer = str(typer.prompt(f"ALTER strategy ({choices})", default=default.value))
+        answer = str(typer.prompt(f"ALTER strategy ({choices})", default=suggested.value))
         try:
-            return AlterStrategy(answer.strip().lower())
+            chosen = AlterStrategy(answer.strip().lower())
         except ValueError:
-            typer.secho(f"Error: '{answer}' is not one of {choices}", fg=typer.colors.RED)
+            chosen = None
+        if chosen in options:
+            return chosen
+        typer.secho(f"Error: '{answer}' is not one of {choices}", fg=typer.colors.RED)
 
 
 def _has_alter(work: list[tuple[Any, list[Migration]]]) -> bool:
@@ -820,6 +865,78 @@ def promote(
             fg=typer.colors.YELLOW,
         )
     typer.echo("Commit the new folder to the merge request for this ticket.")
+
+
+# --------------------------------------------------------------------------- governance
+
+
+@policy_app.command("show")
+@handle_errors
+def policy_show(ctx: typer.Context) -> None:
+    """List every governance rule and its severity in each environment."""
+    settings = _state(ctx).workspace.settings
+    governance = settings.governance
+    for line in describe_rules(governance, settings.promotion_order):
+        typer.echo(line)
+    typer.echo("")
+    for env in settings.promotion_order:
+        controls = governance.environment(env)
+        allowed = ", ".join(s.value for s in controls.allowed_alter_strategies) or "any"
+        clean = "required" if controls.require_clean_checkout else "not required"
+        typer.echo(
+            f"{env.value}: ALTER strategies {allowed}; clean checkout of "
+            f"{governance.remote}/{governance.release_branch} {clean}"
+        )
+
+
+@policy_app.command("check")
+@handle_errors
+def policy_check(
+    ctx: typer.Context,
+    paths: Annotated[
+        list[str] | None,
+        typer.Argument(
+            help="Changed files; files outside migrations/ and deleted files are skipped. "
+            "Default: every migration file."
+        ),
+    ] = None,
+) -> None:
+    """Fail on lint errors and governance errors in migration files. Offline; for CI."""
+    workspace = _state(ctx).workspace
+    settings = workspace.settings
+    migrations: list[Migration] = []
+    if paths:
+        for path in paths:
+            if not path.endswith(".sql") or not (workspace.root / path).is_file():
+                continue
+            if not (workspace.root / path).resolve().is_relative_to(workspace.store.root.resolve()):
+                continue
+            migrations.append(locate(workspace, path))
+    else:
+        for env in settings.promotion_order:
+            migrations += workspace.store.migrations(env)
+    blocked = 0
+    for migration in migrations:
+        engine = workspace.target_engine(migration.target)
+        report = lint_sql(migration.read_text(), engine, migration.schema)
+        policy: list[PolicyFinding] = script_findings(
+            report.script, migration.environment, settings.governance
+        )
+        errors = [str(f) for f in report.errors] + [str(f) for f in policy if f.blocks_review]
+        notes = [str(f) for f in report.findings if f.severity is not Severity.ERROR] + [
+            str(f) for f in policy if not f.blocks_review
+        ]
+        name = (
+            f"{migration.environment.value}/{migration.target}/{migration.ticket}/"
+            f"{migration.filename}"
+        )
+        typer.secho(name, fg=typer.colors.RED if errors else None)
+        for line in errors + notes:
+            typer.echo(f"  {line}")
+        blocked += bool(errors)
+    if blocked:
+        raise InvalidInputError(f"{blocked} migration file(s) break lint or governance rules")
+    typer.echo(f"OK: {len(migrations)} migration file(s) pass lint and governance rules")
 
 
 # --------------------------------------------------------------------------- inventory

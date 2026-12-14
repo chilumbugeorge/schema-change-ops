@@ -43,3 +43,7 @@ class ExecutionError(SchemaOpsError):
 
 class DriftError(SchemaOpsError):
     """A migration file changed after it was applied."""
+
+
+class GovernanceError(SchemaOpsError):
+    """A governance rule forbids this change or this run."""

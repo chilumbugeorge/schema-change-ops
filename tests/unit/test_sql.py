@@ -154,12 +154,13 @@ class TestLint:
             "ALTER TABLE t DROP COLUMN IF EXISTS a",
             "ALTER TABLE t ADD COLUMN IF NOT EXISTS b int, DROP a",
             "ALTER TABLE t DROP PARTITION p0",
+            "DELETE FROM t WHERE 1=1",
+            "UPDATE t SET a = 1 WHERE TRUE LIMIT 10",
         ],
     )
     def test_destructive_statements_are_flagged(self, sql: str) -> None:
-        report = lint_sql(sql, Engine.MARIADB)
-        assert report.destructive
-        assert "W102" in [f.code for f in report.findings]
+        # The governance rule 'destructive' reports these; lint only records them.
+        assert lint_sql(sql, Engine.MARIADB).destructive
 
     @pytest.mark.parametrize(
         "sql",

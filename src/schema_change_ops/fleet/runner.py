@@ -27,6 +27,10 @@ class FleetReport:
     finished_at: datetime | None = None
     aborted_reason: str | None = None
     gate_override: str | None = None
+    # Who ran it and from which commit, and the governance warnings and waivers it carried.
+    operator: str | None = None
+    git_sha: str | None = None
+    policy: list[str] = field(default_factory=list)
     results: list[ClusterResult] = field(default_factory=list)
 
     @property

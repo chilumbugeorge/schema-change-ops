@@ -31,6 +31,8 @@ environments:
     alter_strategy: auto
     instant_lock_wait_timeout_seconds: 3
     confirm_by_typing_name: true
+    # Any DDL waits at most this long for a table's metadata lock (default 10).
+    ddl_lock_wait_timeout_seconds: 10
 
 # Jira project key of the DBA team. Migration folders and tickets look like INFDBA-1234.
 # Change it to your own team's key. Tickets must be <ticket_prefix>-<number> unless
@@ -56,3 +58,32 @@ fleet:
   concurrency: 5   # clusters migrated at the same time after the canary
   batch_size: 10   # failures are counted after each batch
   max_failures: 0  # failures tolerated before the remaining clusters are skipped
+
+# Central governance. One rule set, enforced the same way by `lint`, by the
+# "Migration policy" pull request check (`schema-migrate policy check`) and again by
+# `plan`/`apply` right before anything runs. `schema-migrate policy show` prints every rule
+# and its severity per environment.
+#
+# Severities: error (blocks), warning, info, off. A rule with a waiver (destructive, waived
+# by `apply --allow-destructive`) never fails the pull request check; it stops an
+# accidental apply. Override any rule for all environments or for one:
+#
+#   rules:
+#     account-change: {severity: error, environments: {dev: warning}}
+#     column-type-change: {severity: off}
+governance:
+  release_branch: main
+  remote: origin
+  # SET may change these session variables without a warning (the defaults are shown).
+  # allowed_session_variables: [names, time_zone, sql_mode, lock_wait_timeout, ...]
+  # Statements the tool does not classify are errors in UAT/PROD unless they start with
+  # one of these prefixes (the defaults are shown).
+  # allowed_other_statements: [ANALYZE TABLE, CREATE VIEW, CREATE OR REPLACE VIEW, ALTER VIEW]
+  rules: {}
+  environments:
+    uat:
+      allowed_alter_strategies: [auto, pt-osc]
+      require_clean_checkout: true
+    prod:
+      allowed_alter_strategies: [auto, pt-osc]
+      require_clean_checkout: true

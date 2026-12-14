@@ -32,6 +32,7 @@ class FakeServer:
     lock_wait_timeouts: list[int] = field(default_factory=list)
     instant_error: tuple[int, str] | None = None
     schemas: set[str] = field(default_factory=set)
+    history: list[dict[str, Any]] = field(default_factory=list)
 
 
 class FakeDatabase:
@@ -81,12 +82,15 @@ class FakeDatabase:
 
     def _metadata(self, sql: str, params: Sequence[object]) -> None:
         server = self.server
-        if sql.startswith("CREATE TABLE IF NOT EXISTS `percona`.`SCHEMA_CHANGELOG`"):
+        if "SCHEMA_CHANGELOG_HISTORY" in sql:
+            self._history(sql, params)
+        elif sql.startswith("CREATE TABLE IF NOT EXISTS `percona`.`SCHEMA_CHANGELOG`"):
             server.columns = server.columns or list(BASE_COLUMNS)
         elif sql.startswith("ALTER TABLE `percona`.`SCHEMA_CHANGELOG` ADD COLUMN"):
             server.columns.append(sql.split("ADD COLUMN `")[1].split("`", maxsplit=1)[0])
         elif sql.startswith("INSERT INTO `percona`.`SCHEMA_CHANGELOG`"):
-            ticket, schema, user, status, command, filename, checksum, done, run_id = params
+            (ticket, schema, user, status, command, filename, checksum, done, run_id,
+             git_sha, reason, waived) = params  # fmt: skip
             server.rows[(str(ticket), str(filename))] = {
                 "infdba": ticket,
                 "database": schema,
@@ -98,6 +102,9 @@ class FakeDatabase:
                 "statements_done": done,
                 "error": None,
                 "run_id": run_id,
+                "git_sha": git_sha,
+                "override_reason": reason,
+                "waived_rules": waived,
             }
         elif "SET `statements_done`" in sql:
             done, ticket, filename = params
@@ -107,6 +114,31 @@ class FakeDatabase:
             server.rows[(str(ticket), str(filename))].update(
                 status=status, duration_ms=duration, error=error
             )
+
+    def _history(self, sql: str, params: Sequence[object]) -> None:
+        history = self.server.history
+        if sql.startswith("INSERT INTO"):
+            keys = (
+                "run_id", "infdba", "migration_file", "database", "executed_by", "status",
+                "command", "checksum", "git_sha", "override_reason", "waived_rules",
+                "resumed_at_statement",
+            )  # fmt: skip
+            history.append({**dict(zip(keys, params, strict=True)), "finished": False})
+        elif sql.startswith("UPDATE"):
+            status, done, duration, error, run_id, ticket, filename = params
+            for row in history:
+                if (row["run_id"], row["infdba"], row["migration_file"]) == (
+                    run_id,
+                    ticket,
+                    filename,
+                ) and not row["finished"]:
+                    row.update(
+                        status=status,
+                        statements_done=done,
+                        duration_ms=duration,
+                        error=error,
+                        finished=True,
+                    )
 
     def close(self) -> None:
         self.server.closed += 1

@@ -8,6 +8,46 @@ It replaces the interactive `schema-migrate.sh` script. The workflow, the
 `percona.SCHEMA_CHANGELOG` audit table, the pt-online-schema-change limits and the menu
 driven experience (`schema-migrate guide`) are all preserved.
 
+## Quick start
+
+DBAs run the tool from the gateway machine, in an up-to-date checkout of `main`, with their
+own database login. In UAT and PROD the tool refuses to run from uncommitted files or from a
+commit that is not on `origin/main`.
+
+```bash
+git switch main && git pull     # the reviewed, merged migrations
+uv sync                         # once, and after upgrades
+source .venv/bin/activate       # or prefix every command with `uv run`
+
+# Your login; anything not set is prompted for. Per environment: SCHEMA_MIGRATE_PROD_USER, ...
+export SCHEMA_MIGRATE_USER=jdoe
+```
+
+| Task | Command |
+| --- | --- |
+| Check files against lint and governance rules | `schema-migrate policy check` (or `lint -t INFDBA-1234 -e dev`) |
+| See the rules per environment | `schema-migrate policy show` |
+| What has run where | `schema-migrate status -t INFDBA-1234 -e uat` |
+| Dry run: every check, nothing changed | `schema-migrate plan -t INFDBA-1234 -e uat` |
+| Apply | `schema-migrate apply -t INFDBA-1234 -e dev` |
+| Apply in PROD | `schema-migrate apply -t INFDBA-1234 -e prod --confirm prod` |
+| Promote to the next environment | `schema-migrate promote INFDBA-1234 --to uat` |
+| Menus instead of options | `schema-migrate guide` |
+
+Options of `plan` and `apply` used most often:
+
+| Option | Effect |
+| --- | --- |
+| `-c dba-accounts-db`, `-g <group>`, `-l tier=critical` | Only these clusters, groups or labels |
+| `-f <file>.sql` | Only one file of the ticket |
+| `--allow-destructive` | Permit drops, truncates and renames; recorded as a waiver |
+| `--override-gate "reason"` | Emergency only: run without proof of the lower environment; recorded |
+| `--alter-strategy auto\|pt-osc\|direct` | How `ALTER TABLE` runs; UAT and PROD allow `auto` and `pt-osc` |
+| `--json` | Machine-readable output |
+
+Every command accepts `--help`. The full workflow, from a developer's `schema-migrate new`
+to PROD, is in [The workflow](#the-workflow).
+
 ## Install
 
 You need [uv](https://docs.astral.sh/uv/) and Python 3.12 or later.

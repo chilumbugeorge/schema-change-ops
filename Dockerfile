@@ -16,7 +16,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 migrate
 COPY --from=build /app/.venv /app/.venv
-ENV PATH="/app/.venv/bin:${PATH}" SCHEMA_MIGRATE_ROOT=/workspace
+# The commit the image was built from. The image has no .git folder, so the governance
+# rule clean-checkout trusts this value instead; CI sets it from github.sha.
+ARG SCHEMA_MIGRATE_BUILD_SHA=""
+ENV PATH="/app/.venv/bin:${PATH}" SCHEMA_MIGRATE_ROOT=/workspace \
+    SCHEMA_MIGRATE_BUILD_SHA=${SCHEMA_MIGRATE_BUILD_SHA}
 WORKDIR /workspace
 COPY --chown=migrate:migrate config ./config
 COPY --chown=migrate:migrate migrations ./migrations

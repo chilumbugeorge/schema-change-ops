@@ -463,8 +463,9 @@ class TestMigrator:
         )
         assert uat.runner.commands == []
         assert result.files[0].steps[-1].startswith("[instant] ALTER TABLE t")
-        # The short metadata-lock wait applies to the INSTANT attempt only.
-        assert uat.server.lock_wait_timeouts == [3, 50]
+        # Every DDL gets the environment's metadata-lock wait (10s by default); the INSTANT
+        # attempt uses its own shorter wait and then restores the session value.
+        assert uat.server.lock_wait_timeouts == [10, 3, 10]
 
     @pytest.mark.parametrize(
         "error",

@@ -170,7 +170,11 @@ def _classify(index: int, source: str, tokens: list[Token]) -> Statement:  # noq
         index_at = 2 if second in _INDEX_MODIFIERS else 1
         if index_at < len(words) and words[index_at] == "INDEX":
             kind = StatementKind.CREATE_INDEX if first == "CREATE" else StatementKind.DROP_INDEX
-            return make(kind)
+            on_at = next((i for i in range(index_at + 1, len(words)) if words[i] == "ON"), None)
+            if on_at is None:
+                return make(kind)
+            schema_token, table, _ = _qualified_name(tokens, on_at + 1)
+            return make(kind, schema_token, table)
         return make(StatementKind.OTHER)
     if first == "ALTER" and second == "TABLE":
         schema_token, table, spec_at = _qualified_name(tokens, _skip_if_exists(words, 2))

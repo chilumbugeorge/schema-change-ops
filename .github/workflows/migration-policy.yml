@@ -1,0 +1,45 @@
+name: Migration policy
+
+# Fails a pull request whose added or changed migration files break a lint rule or a
+# governance rule at the severity set for their environment (see `governance` in
+# config/settings.yaml and `schema-migrate policy show`). Like "Promotion order", it has no
+# `paths` filter, so it can be a required check without blocking unrelated pull requests.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  migration-policy:
+    name: Migration policy
+    runs-on: ubuntu-24.04
+    steps:
+      # The merge commit and its parents; the first parent is the target branch.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen --no-dev
+      - name: Check added and changed migration files
+        run: |
+          git diff -z --name-only --diff-filter=AMR HEAD^1 HEAD -- migrations/ config/ > changed
+          mapfile -d '' -t files < changed
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No migration or config files changed"
+            exit 0
+          fi
+          if printf '%s\n' "${files[@]}" | grep -q '^config/'; then
+            # Rules or the inventory changed: every migration is checked again.
+            uv run --no-dev schema-migrate policy check
+          else
+            uv run --no-dev schema-migrate policy check -- "${files[@]}"
+          fi

@@ -9,6 +9,8 @@ from pathlib import Path
 
 from schema_change_ops.domain.models import Environment, Migration
 from schema_change_ops.errors import InvalidInputError, SchemaOpsError
+from schema_change_ops.governance.policy import script_findings
+from schema_change_ops.governance.settings import Level
 from schema_change_ops.service import Workspace
 from schema_change_ops.sql.lint import Severity, lint_sql
 from schema_change_ops.sql.statements import StatementKind
@@ -71,7 +73,16 @@ def summarize(workspace: Workspace, migration: Migration) -> MigrationSummary:
     report = lint_sql(migration.read_text(), engine, migration.schema)
     summary.errors += [str(f) for f in report.findings if f.severity is Severity.ERROR]
     summary.warnings += [str(f) for f in report.findings if f.severity is Severity.WARNING]
-    summary.destructive = list(report.destructive)
+    for finding in script_findings(
+        report.script, migration.environment, workspace.settings.governance
+    ):
+        if finding.blocks_review:
+            summary.errors.append(str(finding))
+        elif finding.rule == "destructive" and finding.level is Level.ERROR:
+            where = f"statement {finding.statement + 1}: " if finding.statement is not None else ""
+            summary.destructive.append(f"{where}{finding.message}")
+        elif finding.level is not Level.INFO:
+            summary.warnings.append(str(finding))
     if report.script is not None:
         summary.creates_schema = StatementKind.CREATE_DATABASE in report.script.kinds
     return summary

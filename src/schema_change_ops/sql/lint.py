@@ -52,8 +52,11 @@ def is_destructive(statement: Statement) -> str | None:
     kind = statement.kind
     if kind in {StatementKind.DROP_TABLE, StatementKind.DROP_DATABASE, StatementKind.TRUNCATE}:
         return kind.value
-    if kind in {StatementKind.DELETE, StatementKind.UPDATE} and not statement.has_where:
-        return f"{kind.value} without WHERE"
+    if kind in {StatementKind.DELETE, StatementKind.UPDATE}:
+        if not statement.has_where:
+            return f"{kind.value} without WHERE"
+        if _always_true_where(statement):
+            return f"{kind.value} with an always-true WHERE"
     if kind is StatementKind.ALTER_TABLE:
         words = statement.words
         for i in alter_clause_starts(statement):
@@ -65,6 +68,21 @@ def is_destructive(statement: Statement) -> str | None:
                     else ("alter table drop column")
                 )
     return None
+
+
+_ALWAYS_TRUE = (("1",), ("TRUE",), ("1", "=", "1"), ("'1'", "=", "'1'"))
+
+
+def _always_true_where(statement: Statement) -> bool:
+    """``WHERE 1``, ``WHERE TRUE`` or ``WHERE 1=1``, optionally followed by LIMIT/ORDER BY."""
+    texts = [token.text.upper() for token in statement.tokens]
+    start = texts.index("WHERE") + 1
+    rest: list[str] = []
+    for text in texts[start:]:
+        if text in {"LIMIT", "ORDER"}:
+            break
+        rest.append(text)
+    return tuple(rest) in _ALWAYS_TRUE
 
 
 def lint_sql(source: str, engine: Engine, expected_schema: str | None = None) -> LintReport:
@@ -148,11 +166,3 @@ def _lint_statement(statement: Statement, engine: Engine, report: LintReport) ->
     reason = is_destructive(statement)
     if reason is not None:
         report.destructive.append(f"statement {index + 1}: {reason}")
-        report.findings.append(
-            Finding(
-                "W102",
-                Severity.WARNING,
-                f"destructive change ({reason}); apply needs --allow-destructive",
-                index,
-            )
-        )

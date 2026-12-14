@@ -53,7 +53,8 @@ Prefer menus? `schema-migrate guide` walks through the same actions with numbere
 | --- | --- |
 | `new` | Create a migration file in DEV and open it in `$EDITOR` |
 | `list`, `show`, `edit`, `delete` | Browse and maintain migration files |
-| `lint` | Check syntax, one schema per file, idempotency and destructive changes; `--fix` adds guards |
+| `lint` | Check syntax, one schema per file, idempotency and the governance rules; `--fix` adds guards |
+| `policy show`, `policy check` | Show the governance rules per environment; check migration files against them (CI runs it on pull requests) |
 | `status` | Show executed and pending files per cluster |
 | `plan` | Dry run of `apply` |
 | `apply` | Execute pending migrations |
@@ -122,14 +123,16 @@ check has no override: merging such a file takes someone who may bypass the requ
 | Check | Behaviour |
 | --- | --- |
 | File validation | Lint errors stop the run before any cluster is contacted |
-| Destructive SQL | `DROP`, `TRUNCATE`, `DELETE`/`UPDATE` without `WHERE` and column drops need `--allow-destructive` |
+| Governance | The rules in [Governance](#governance) are checked again right before the run |
+| Destructive SQL | `DROP`, `TRUNCATE`, `DELETE`/`UPDATE` without an effective `WHERE`, column drops, renames, `DROP USER` and `REVOKE` need `--allow-destructive` |
+| Metadata locks | Every DDL waits at most `ddl_lock_wait_timeout_seconds` (10 by default) for a table's metadata lock |
 | Promotion gate | UAT and PROD only run SQL that came through the environment below |
 | Connectivity | An unreachable primary fails that cluster with a clear message |
 | Engine | The server must match the engine recorded in the inventory |
 | Writable primary | A node with `read_only` (or `super_read_only` on MySQL) is refused |
 | One run at a time | A `GET_LOCK` advisory lock per cluster stops concurrent migrations |
 | Already executed | Files recorded as `Executed` are skipped |
-| Drift | A file whose content changed after it was executed is refused |
+| Drift | A file whose content changed after it was executed is refused, by `apply` and by `promote` |
 | Replica lag | In UAT and PROD, a replica more than 3 seconds behind fails the check |
 | PROD confirmation | `apply` in PROD needs `--confirm prod`, or typing `prod` at the prompt |
 
@@ -160,6 +163,13 @@ it would have under pt-osc.
 report show which path each one took, for example `[instant] ALTER TABLE orders ...` or
 `[pt-osc] ALTER TABLE orders ... (INSTANT refused: 1846 ...)`.
 
+`CREATE INDEX` and `DROP INDEX` do the same work as `ALTER TABLE ... ADD INDEX` and
+`... DROP INDEX`, so the tool rewrites them into that form and they follow the same
+strategy. When an index-only ALTER runs directly, the tool adds `ALGORITHM=INPLACE,
+LOCK=NONE` (unless the file sets them, and except for FULLTEXT and SPATIAL indexes), so the
+server refuses instead of silently blocking writes. `ALGORITHM` and `LOCK` clauses are
+removed from the specification handed to pt-osc, which rebuilds the table its own way.
+
 DEV runs every ALTER directly. Override per run with `--alter-strategy auto`, `direct` or
 `pt-osc`. In interactive use `apply` asks which strategy to use, with the environment's
 setting as the default.
@@ -168,6 +178,44 @@ The pt-osc limits are in `config/settings.yaml` under `pt_osc` and default to th
 the script used: `--max-load` and `--critical-load` of `Threads_running=1500`,
 `lock_wait_timeout=1`, `--max-lag 3s`, replica lag checking, the `percona.dsns` recursion
 table and `--no-drop-old-table`. The old table is left in place for you to drop.
+
+## Governance
+
+Every rule is defined once, in `schema_change_ops/governance`, with a severity per
+environment. The same rules run in three places:
+
+1. `schema-migrate lint` and `schema-migrate policy check`, while the migration is written;
+2. the **Migration policy** check on every pull request;
+3. `plan` and `apply`, right before anything runs. Nothing changes if a rule blocks.
+
+`schema-migrate policy show` prints the effective rules:
+
+| Rule | Default | What it catches |
+| --- | --- | --- |
+| `set-global` | error | `SET GLOBAL`, `SET PERSIST`, `@@global.` |
+| `binlog-disabled` | error | Any change to `sql_log_bin`; replicas would miss the change |
+| `session-variable` | warning | `SET` of a session variable outside `allowed_session_variables` |
+| `literal-password` | error | `IDENTIFIED BY '...'`, `PASSWORD('...')`: a plaintext password in git |
+| `account-change` | warning | `CREATE/ALTER/DROP USER`, roles, `GRANT`, `REVOKE` |
+| `destructive` | error, waived by `--allow-destructive` | Drops, truncates, renames, unfiltered or `WHERE 1=1` DML, `DROP USER`, `REVOKE` |
+| `unclassified-statement` | warning in DEV, error in UAT/PROD | Statements the tool does not recognise, outside `allowed_other_statements` |
+| `blocking-alter` | warning in DEV, error in UAT/PROD | `ALGORITHM=COPY`, `LOCK=SHARED`, `LOCK=EXCLUSIVE` |
+| `column-type-change` | warning | `MODIFY`/`CHANGE COLUMN`: a table rebuild that can truncate data |
+| `alter-strategy` | error | An ALTER strategy outside the environment's `allowed_alter_strategies` |
+| `clean-checkout` | error | `apply` from uncommitted files, or from a commit not on `origin/main`, where `require_clean_checkout` is set |
+
+A rule with a waiver never fails lint or the pull request check: it only stops an
+accidental apply, and the run report records the waiver. Teams tune everything in the
+`governance` block of `config/settings.yaml`, for all environments or for one, without code
+changes. A rule name the tool does not know is a configuration error.
+
+The shipped configuration allows only `auto` and `pt-osc` in UAT and PROD, and requires a
+clean checkout of `origin/main` there. Run `git fetch` before applying a freshly merged
+change. The Docker image has no `.git` folder: CI builds it with
+`SCHEMA_MIGRATE_BUILD_SHA` set to the commit, and that stands in for the git checks.
+
+Run reports now record the operator (`SCHEMA_MIGRATE_OPERATOR`, or the login name), the git
+commit, and every governance warning and waiver.
 
 ## Many clusters
 
@@ -271,6 +319,15 @@ private ones with a paid plan (Pro, Team or Enterprise).
 
 Only tickets the pull request touches are checked, so older files do not block new work. Run
 `schema-migrate check-promotions` without arguments to check every ticket in the repository.
+
+### Migration policy check on pull requests
+
+`.github/workflows/migration-policy.yml` runs `schema-migrate policy check` on every added
+or changed migration file, at the severities of that file's environment. When
+`config/` changes, every migration file is checked again. Make **Migration policy** a
+required check the same way as **Promotion order**. For DBA review of UAT and PROD files,
+add a `CODEOWNERS` entry such as `/migrations/uat/ @your-org/dba` and
+`/migrations/prod/ @your-org/dba`, and require code owner review in the ruleset.
 
 ### Migration summary on pull requests
 

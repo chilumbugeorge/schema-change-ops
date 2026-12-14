@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 
@@ -20,7 +20,13 @@ from schema_change_ops.config.inventory import (
 from schema_change_ops.config.settings import Settings, load_settings
 from schema_change_ops.db.connection import Connector
 from schema_change_ops.domain.models import AlterStrategy, Engine, Environment, Migration
-from schema_change_ops.errors import GateError, InvalidInputError, MigrationNotFoundError
+from schema_change_ops.errors import (
+    GateError,
+    GovernanceError,
+    InvalidInputError,
+    MigrationNotFoundError,
+    SqlSyntaxError,
+)
 from schema_change_ops.execution.migrator import (
     ApplyOptions,
     ClusterMigrator,
@@ -31,12 +37,28 @@ from schema_change_ops.execution.migrator import (
 from schema_change_ops.execution.plan import build_plan
 from schema_change_ops.execution.ptosc import PtOscExecutor
 from schema_change_ops.fleet.runner import FleetReport, FleetRunner, Listener, utc_now
+from schema_change_ops.governance.policy import (
+    CheckoutState,
+    PolicyFinding,
+    plans_alter,
+    run_findings,
+    script_findings,
+)
+from schema_change_ops.sql.statements import Script, parse_script
 from schema_change_ops.store.promotion import gate_violations, promotion_problems
 from schema_change_ops.store.repository import MigrationStore
 
 NOMAD_TOOLS_NAMESPACE = "dba-tools-db"
 
 Work = list[tuple[Cluster, list[Migration]]]
+
+
+def parse_script_safely(migration: Migration) -> Script | None:
+    """The parsed file, or None when it cannot be read; lint reports that case itself."""
+    try:
+        return parse_script(migration.read_text())
+    except SqlSyntaxError:
+        return None
 
 
 def environment_from_nomad(environ: Mapping[str, str]) -> Environment | None:
@@ -203,9 +225,55 @@ class MigrationService:
                     continue
                 seen.add((migration.path, cluster.engine))
                 plan = build_plan(migration, cluster.engine, chosen)
-                for problem in static_problems(plan, allow_destructive=allow_destructive):
+                problems_found = static_problems(
+                    plan,
+                    env,
+                    self._workspace.settings.governance,
+                    allow_destructive=allow_destructive,
+                )
+                for problem in problems_found:
                     problems[f"{migration.filename} [{cluster.engine.value}]: {problem}"] = None
         return list(problems)
+
+    def run_policy(
+        self,
+        env: Environment,
+        work: Work,
+        *,
+        strategy: AlterStrategy | None,
+        allow_destructive: bool,
+        checkout: CheckoutState | None,
+    ) -> list[PolicyFinding]:
+        """Every governance finding for this run: per file, then about the run itself.
+
+        Raises ``GovernanceError`` when anything blocks; otherwise returns the warnings and
+        waivers, which go into the run report.
+        """
+        settings = self._workspace.settings
+        governance = settings.governance
+        chosen = strategy or settings.environment(env).alter_strategy
+        unique = {m.path: m for _, migrations in work for m in migrations}
+        findings: list[PolicyFinding] = []
+        has_alter = False
+        for migration in unique.values():
+            script = parse_script_safely(migration)
+            has_alter = has_alter or plans_alter(script)
+            for finding in script_findings(
+                script, env, governance, allow_destructive=allow_destructive
+            ):
+                findings.append(
+                    replace(finding, message=f"{migration.filename}: {finding.message}")
+                )
+        findings += run_findings(
+            env, governance, strategy=chosen, has_alter=has_alter, checkout=checkout
+        )
+        blocking = [finding for finding in findings if finding.blocks_apply]
+        if blocking:
+            raise GovernanceError(
+                f"governance rules block this run in {env.value}:\n  - "
+                + "\n  - ".join(str(finding) for finding in blocking)
+            )
+        return findings
 
     def check_gate(self, env: Environment, work: Work, override_reason: str | None) -> list[str]:
         """Enforce the promotion order. Returns the violations that were overridden."""
@@ -237,6 +305,9 @@ class MigrationService:
         max_failures: int | None = None,
         gate_override: str | None = None,
         listener: Listener | None = None,
+        operator: str | None = None,
+        git_sha: str | None = None,
+        findings: list[PolicyFinding] | None = None,
     ) -> FleetReport:
         report = FleetReport(
             run_id=str(uuid.uuid4()),
@@ -245,6 +316,9 @@ class MigrationService:
             dry_run=dry_run,
             started_at=utc_now(),
             gate_override=gate_override,
+            operator=operator,
+            git_sha=git_sha,
+            policy=[str(finding) for finding in findings or []],
         )
         options = ApplyOptions(
             run_id=report.run_id,
@@ -277,11 +351,15 @@ class MigrationService:
         for result in self.status(env, work):
             if result.error:
                 missing.append(f"{result.cluster}: {result.error}")
-            missing.extend(
-                f"{result.cluster}: {item.file} is {item.outcome.value}"
-                for item in result.files
-                if item.outcome is not FileOutcome.ALREADY_EXECUTED
-            )
+            for item in result.files:
+                if item.outcome is FileOutcome.DRIFTED:
+                    missing.append(
+                        f"{result.cluster}: {item.file} changed after it ran in {env.value}; "
+                        "the edited version never ran there. Restore it, or put the change "
+                        "in a new migration file"
+                    )
+                elif item.outcome is not FileOutcome.ALREADY_EXECUTED:
+                    missing.append(f"{result.cluster}: {item.file} is {item.outcome.value}")
         return missing
 
 

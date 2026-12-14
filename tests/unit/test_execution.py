@@ -40,7 +40,7 @@ ENDPOINT = ResolvedEndpoint("primary.main.uat", "replica.main.uat", 3306)
 SQL = (
     "CREATE DATABASE IF NOT EXISTS app_dev;\n"
     "USE app_dev;\n"
-    "CREATE TABLE IF NOT EXISTS t (id int);\n"
+    "CREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY);\n"
     "ALTER TABLE t ADD COLUMN IF NOT EXISTS note varchar(20);\n"
 )
 

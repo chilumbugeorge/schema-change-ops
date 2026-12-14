@@ -15,7 +15,9 @@ from tests.conftest import MigrationWriter
 from tests.unit.fakes import FakeConnector, FakeServer
 
 SQL = (
-    "CREATE DATABASE IF NOT EXISTS app_dev;\nUSE app_dev;\nCREATE TABLE IF NOT EXISTS t (id int);\n"
+    "CREATE DATABASE IF NOT EXISTS app_dev;\n"
+    "USE app_dev;\n"
+    "CREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY);\n"
 )
 HOSTS = [
     f"{role}.{cluster}.{env}"
@@ -61,7 +63,9 @@ def test_new_creates_in_dev_and_makes_the_file_idempotent(
     run: Cli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def fake_editor(path: Path) -> None:
-        path.write_text(path.read_text() + "create table orders (id int);\n", encoding="utf-8")
+        path.write_text(
+            path.read_text() + "create table orders (id int PRIMARY KEY);\n", encoding="utf-8"
+        )
 
     monkeypatch.setattr(cli, "_open_editor", fake_editor)
     result = run(
@@ -74,7 +78,7 @@ def test_new_creates_in_dev_and_makes_the_file_idempotent(
     assert "Promotion order: DEV -> UAT -> PROD" in result.output
     (migration,) = run.workspace.store.require_ticket(Environment.DEV, "INFDBA-42")
     assert migration.filename.endswith("__shop_dev__create_table.sql")
-    assert "create table IF NOT EXISTS orders (id int);" in migration.read_text()
+    assert "create table IF NOT EXISTS orders (id int PRIMARY KEY);" in migration.read_text()
 
 
 @pytest.mark.parametrize(
@@ -146,14 +150,17 @@ def test_edit_is_refused_for_promoted_files(
 
 
 def test_lint_reports_and_fixes(run: Cli, write_migration: MigrationWriter) -> None:
-    migration = write_migration("USE app_dev;\nCREATE TABLE t (id int);\n")
+    migration = write_migration("USE app_dev;\nCREATE TABLE t (id int PRIMARY KEY);\n")
     result = run("lint", "-t", "INFDBA-1", "--env", "dev")
     assert result.exit_code == 0
     assert "WARNING W101" in result.output
     fixed = run("lint", "-t", "INFDBA-1", "--env", "dev", "--fix")
     assert "fixed" in fixed.output
     assert "  ok" in fixed.output
-    assert migration.read_text() == "USE app_dev;\nCREATE TABLE IF NOT EXISTS t (id int);\n"
+    assert (
+        migration.read_text()
+        == "USE app_dev;\nCREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY);\n"
+    )
 
     migration.path.write_text("USE a; SELECT 1; USE b; SELECT 2;", encoding="utf-8")
     broken = run("lint", "-t", "INFDBA-1", "--env", "dev")
@@ -166,7 +173,7 @@ def test_plan_then_apply_then_status_in_dev(run: Cli, write_migration: Migration
     planned = run("plan", "-t", "INFDBA-1", "--env", "dev")
     assert planned.exit_code == 0, planned.output
     assert "Planning INFDBA-1 in DEV on 1 cluster(s): dba-main-db" in planned.output
-    assert "[direct] CREATE TABLE IF NOT EXISTS t (id int)" in planned.output
+    assert "[direct] CREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY)" in planned.output
     assert run.executed("primary.main.dev") == []
     assert "Pending" in run("status", "-t", "INFDBA-1", "--env", "dev").output
 
@@ -224,7 +231,7 @@ def test_full_promotion_flow_dev_uat_prod(run: Cli, write_migration: MigrationWr
     assert run.executed("primary.main.prod") == [
         "CREATE DATABASE IF NOT EXISTS app",
         "USE app",
-        "CREATE TABLE IF NOT EXISTS t (id int)",
+        "CREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY)",
     ]
 
 
@@ -328,7 +335,7 @@ def test_guide_walks_the_menu(
     assert result.exit_code == 0, result.output
     assert "Please choose a migration action" in result.output
     assert f"dba-main-db/INFDBA-1/{migration.filename}" in result.output
-    assert "CREATE TABLE IF NOT EXISTS t (id int);" in result.output
+    assert "CREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY);" in result.output
     assert "Error" not in result.output
     assert result.output.rstrip().endswith("Good bye")
 
@@ -362,7 +369,7 @@ def test_guide_asks_the_same_prompt_again_after_a_bad_entry(
     assert output.count("Do you want to perform another transaction?") == 2
     assert output.count("Enter INFDBA for this migration") == 3
     assert f"dba-main-db/INFDBA-1/{migration.filename}" in output
-    assert "CREATE TABLE IF NOT EXISTS t (id int);" in output
+    assert "CREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY);" in output
 
 
 def test_guide_create_re_asks_ticket_and_schema(run: Cli, monkeypatch: pytest.MonkeyPatch) -> None:

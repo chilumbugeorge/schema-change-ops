@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from sqlglot.tokenizer_core import Token, TokenType
 
 from schema_change_ops.domain.models import Environment
+from schema_change_ops.governance.hits import Hit
+from schema_change_ops.governance.schema_rules import schema_hits, syntax_hits
 from schema_change_ops.governance.settings import GovernanceSettings, Level
 from schema_change_ops.sql.idempotency import alter_clause_starts
 from schema_change_ops.sql.lint import is_destructive
@@ -84,6 +86,37 @@ RULES: dict[str, Rule] = {
             Level.WARNING,
         ),
         Rule(
+            "syntax", "the statement is not valid SQL (a typo, or it does not parse)", Level.ERROR
+        ),
+        Rule("primary-key", "a new table has no PRIMARY KEY", Level.ERROR),
+        Rule("storage-engine", "a table uses an engine outside allowed_engines", Level.ERROR),
+        Rule(
+            "character-set",
+            "a schema, table or column uses a charset outside allowed_charsets",
+            Level.ERROR,
+            _STRICT_ABOVE_DEV,
+        ),
+        Rule("naming", "a table, column or index name breaks naming_pattern", Level.WARNING),
+        Rule("float-type", "FLOAT/DOUBLE columns round; use DECIMAL for money", Level.WARNING),
+        Rule("timestamp-type", "TIMESTAMP columns end in 2038", Level.INFO),
+        Rule(
+            "auto-increment-type",
+            "AUTO_INCREMENT on a signed or small integer can run out",
+            Level.WARNING,
+        ),
+        Rule("foreign-key", "FOREIGN KEY constraints complicate online changes", Level.WARNING),
+        Rule("column-comment", "a new column has no COMMENT", Level.OFF),
+        Rule(
+            "not-null-default",
+            "a column is added NOT NULL without an explicit DEFAULT",
+            Level.WARNING,
+        ),
+        Rule(
+            "insert-column-list",
+            "INSERT without a column list breaks when columns change",
+            Level.WARNING,
+        ),
+        Rule(
             "alter-strategy",
             "the chosen ALTER strategy is not allowed in this environment",
             Level.ERROR,
@@ -97,6 +130,7 @@ RULES: dict[str, Rule] = {
 }
 
 STATEMENT_RULES = (
+    "syntax",
     "set-global",
     "binlog-disabled",
     "session-variable",
@@ -106,6 +140,17 @@ STATEMENT_RULES = (
     "unclassified-statement",
     "blocking-alter",
     "column-type-change",
+    "primary-key",
+    "storage-engine",
+    "character-set",
+    "naming",
+    "float-type",
+    "timestamp-type",
+    "auto-increment-type",
+    "foreign-key",
+    "column-comment",
+    "not-null-default",
+    "insert-column-list",
 )
 
 _GLOBAL_SCOPES = {"GLOBAL", "PERSIST", "PERSIST_ONLY"}
@@ -114,15 +159,12 @@ _SET_EXEMPT = {"NAMES", "CHARACTER", "CHARSET", "TRANSACTION", "ROLE"}
 _ACCOUNT_OBJECTS = {"USER", "ROLE"}
 
 
-@dataclass(frozen=True, slots=True)
-class Hit:
-    rule: str
-    message: str
-
-
 def check_statement(statement: Statement, governance: GovernanceSettings) -> list[Hit]:
     """Every rule this one statement breaks, before severities are applied."""
-    hits: list[Hit] = []
+    syntax = syntax_hits(statement)
+    if syntax:
+        return syntax  # nothing else can be judged about a statement that is not SQL
+    hits: list[Hit] = schema_hits(statement, governance)
     if statement.kind is StatementKind.SET:
         hits += _check_set(statement, governance)
     if _is_account_change(statement):

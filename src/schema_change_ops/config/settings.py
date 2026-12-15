@@ -81,7 +81,7 @@ class Settings(_Model):
     ticket_pattern: str | None = None
     schema_pattern: str = r"^[A-Za-z0-9_$]+$"
     metadata_database: str = "percona"
-    lock_name: str = "schema_migrate"
+    lock_name: str = "schema_ops"
     connect_timeout_seconds: int = Field(default=10, ge=1)
     pt_osc: PtOscPolicy = PtOscPolicy()
     fleet: FleetPolicy = FleetPolicy()

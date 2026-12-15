@@ -1,12 +1,12 @@
 # schema-change-ops
 
-`schema-migrate` applies reviewed SQL migrations to MySQL and MariaDB clusters. Every
+`schema-ops` applies reviewed SQL migrations to MySQL and MariaDB clusters. Every
 change starts in **DEV**, is promoted to **UAT**, and only then to **PROD**. Each run is
 checked before it starts, recorded on the cluster it touched, and safe to run again.
 
 It replaces the interactive `schema-migrate.sh` script. The workflow, the
 `percona.SCHEMA_CHANGELOG` audit table, the pt-online-schema-change limits and the menu
-driven experience (`schema-migrate guide`) are all preserved.
+driven experience (`schema-ops guide`) are all preserved.
 
 ## Quick start
 
@@ -19,20 +19,20 @@ git switch main && git pull     # the reviewed, merged migrations
 uv sync                         # once, and after upgrades
 source .venv/bin/activate       # or prefix every command with `uv run`
 
-# Your login; anything not set is prompted for. Per environment: SCHEMA_MIGRATE_PROD_USER, ...
-export SCHEMA_MIGRATE_USER=jdoe
+# Your login; anything not set is prompted for. Per environment: SCHEMA_OPS_PROD_USER, ...
+export SCHEMA_OPS_USER=jdoe
 ```
 
 | Task | Command |
 | --- | --- |
-| Check files against lint and governance rules | `schema-migrate policy check` (or `lint -t INFDBA-1234 -e dev`) |
-| See the rules per environment | `schema-migrate policy show` |
-| What has run where | `schema-migrate status -t INFDBA-1234 -e uat` |
-| Dry run: every check, nothing changed | `schema-migrate plan -t INFDBA-1234 -e uat` |
-| Apply | `schema-migrate apply -t INFDBA-1234 -e dev` |
-| Apply in PROD | `schema-migrate apply -t INFDBA-1234 -e prod --confirm prod` |
-| Promote to the next environment | `schema-migrate promote INFDBA-1234 --to uat` |
-| Menus instead of options | `schema-migrate guide` |
+| Check files against lint and governance rules | `schema-ops policy check` (or `lint -t INFDBA-1234 -e dev`) |
+| See the rules per environment | `schema-ops policy show` |
+| What has run where | `schema-ops status -t INFDBA-1234 -e uat` |
+| Dry run: every check, nothing changed | `schema-ops plan -t INFDBA-1234 -e uat` |
+| Apply | `schema-ops apply -t INFDBA-1234 -e dev` |
+| Apply in PROD | `schema-ops apply -t INFDBA-1234 -e prod --confirm prod` |
+| Promote to the next environment | `schema-ops promote INFDBA-1234 --to uat` |
+| Menus instead of options | `schema-ops guide` |
 
 Options of `plan` and `apply` used most often:
 
@@ -45,7 +45,7 @@ Options of `plan` and `apply` used most often:
 | `--alter-strategy auto\|pt-osc\|direct` | How `ALTER TABLE` runs; UAT and PROD allow `auto` and `pt-osc` |
 | `--json` | Machine-readable output |
 
-Every command accepts `--help`. The full workflow, from a developer's `schema-migrate new`
+Every command accepts `--help`. The full workflow, from a developer's `schema-ops new`
 to PROD, is in [The workflow](#the-workflow).
 
 ## Install
@@ -54,7 +54,7 @@ You need [uv](https://docs.astral.sh/uv/) and Python 3.12 or later.
 
 ```bash
 uv sync
-uv run schema-migrate --help
+uv run schema-ops --help
 ```
 
 Applying `ALTER TABLE` online also needs `pt-online-schema-change` (Percona Toolkit) on
@@ -73,19 +73,19 @@ another.
 
 | Step | Who | Command |
 | --- | --- | --- |
-| 1. Create the migration in DEV | Developer | `schema-migrate new` |
-| 2. Check it | Developer | `schema-migrate lint -t INFDBA-1234 -e dev --fix` |
+| 1. Create the migration in DEV | Developer | `schema-ops new` |
+| 2. Check it | Developer | `schema-ops lint -t INFDBA-1234 -e dev --fix` |
 | 3. Open the pull request | Developer | push; CI comments the migration summary on it |
-| 4. Apply in DEV | DBA | `schema-migrate apply -t INFDBA-1234 -e dev` |
-| 5. Promote to UAT and commit the new folder | DBA | `schema-migrate promote INFDBA-1234 --to uat` |
-| 6. Apply in UAT | DBA | `schema-migrate apply -t INFDBA-1234 -e uat` |
-| 7. Promote to PROD and commit the new folder | DBA | `schema-migrate promote INFDBA-1234 --to prod` |
-| 8. Apply in PROD, then merge | DBA | `schema-migrate apply -t INFDBA-1234 -e prod --confirm prod` |
+| 4. Apply in DEV | DBA | `schema-ops apply -t INFDBA-1234 -e dev` |
+| 5. Promote to UAT and commit the new folder | DBA | `schema-ops promote INFDBA-1234 --to uat` |
+| 6. Apply in UAT | DBA | `schema-ops apply -t INFDBA-1234 -e uat` |
+| 7. Promote to PROD and commit the new folder | DBA | `schema-ops promote INFDBA-1234 --to prod` |
+| 8. Apply in PROD, then merge | DBA | `schema-ops apply -t INFDBA-1234 -e prod --confirm prod` |
 
-Run `schema-migrate plan` with the same options as `apply` at any point. It runs every
+Run `schema-ops plan` with the same options as `apply` at any point. It runs every
 safety check and prints the statements that would execute, and changes nothing.
 
-Prefer menus? `schema-migrate guide` walks through the same actions with numbered prompts.
+Prefer menus? `schema-ops guide` walks through the same actions with numbered prompts.
 
 ## Commands
 
@@ -118,7 +118,7 @@ Files live at `migrations/<env>/<cluster or group>/<ticket>/<timestamp>__<schema
   database. Declining asks for the name again in `guide`, and stops `new`. Without a
   terminal, pass `--create-schema` or `--no-create-schema`. A `create_database` migration
   always creates the schema. The check connects with the DEV credentials, which are read
-  from `SCHEMA_MIGRATE_DEV_USER`/`_PASSWORD` or asked for.
+  from `SCHEMA_OPS_DEV_USER`/`_PASSWORD` or asked for.
 - `DELIMITER` and stored routines are not supported.
 - Never edit a file after it has been applied. Add a new migration instead. An edited file
   is refused.
@@ -224,11 +224,11 @@ table and `--no-drop-old-table`. The old table is left in place for you to drop.
 Every rule is defined once, in `schema_change_ops/governance`, with a severity per
 environment. The same rules run in three places:
 
-1. `schema-migrate lint` and `schema-migrate policy check`, while the migration is written;
+1. `schema-ops lint` and `schema-ops policy check`, while the migration is written;
 2. the **Migration policy** check on every pull request;
 3. `plan` and `apply`, right before anything runs. Nothing changes if a rule blocks.
 
-`schema-migrate policy show` prints the effective rules:
+`schema-ops policy show` prints the effective rules:
 
 | Rule | Default | What it catches |
 | --- | --- | --- |
@@ -250,6 +250,13 @@ environment. The same rules run in three places:
 | `timestamp-type` | info | `TIMESTAMP` columns, which end in 2038; consider `DATETIME` |
 | `auto-increment-type` | warning | `AUTO_INCREMENT` on a signed or small integer |
 | `foreign-key` | warning | `FOREIGN KEY` constraints, which pt-online-schema-change handles poorly |
+| `check-constraint` | warning | `CHECK` constraints; validate in the application |
+| `wide-varchar` | warning | `VARCHAR` wider than `max_varchar_length` (default 255) |
+| `enum-type` | warning | `ENUM`/`SET` columns: changing the list needs an `ALTER` |
+| `uuid-primary-key` | warning | A primary key of type `UUID`, `CHAR(32/36)`, or with `DEFAULT UUID()`: random keys fragment InnoDB |
+| `generated-column` | warning | Virtual or stored (`PERSISTENT`) generated columns |
+| `stored-program` | warning in DEV, error in UAT/PROD | `CREATE`/`ALTER` of a trigger, function, procedure or event; triggers clash with pt-osc |
+| `view` | warning | `CREATE`/`ALTER VIEW`: check its `DEFINER` and `ALGORITHM` |
 | `column-comment` | off (opt in) | A new column without `COMMENT` |
 | `not-null-default` | warning | A column added `NOT NULL` without a `DEFAULT` |
 | `insert-column-list` | warning | `INSERT` without a column list |
@@ -261,16 +268,17 @@ accidental apply, and the run report records the waiver. Teams tune everything i
 `governance` block of `config/settings.yaml`, for all environments or for one, without code
 changes. A rule name the tool does not know is a configuration error.
 
-The schema design rules read `naming_pattern`, `allowed_engines` and `allowed_charsets`
-from the same block. The `syntax` rule catches typos and statements that do not parse, but
-the database stays the final judge of syntax: always apply to DEV first.
+The schema design rules read `naming_pattern`, `allowed_engines`, `allowed_charsets` and
+`max_varchar_length` from the same block. The `syntax` rule catches typos and statements
+that do not parse, but the database stays the final judge of syntax: always apply to DEV
+first.
 
 The shipped configuration allows only `auto` and `pt-osc` in UAT and PROD, and requires a
 clean checkout of `origin/main` there. Run `git fetch` before applying a freshly merged
 change. The Docker image has no `.git` folder: CI builds it with
-`SCHEMA_MIGRATE_BUILD_SHA` set to the commit, and that stands in for the git checks.
+`SCHEMA_OPS_BUILD_SHA` set to the commit, and that stands in for the git checks.
 
-Run reports now record the operator (`SCHEMA_MIGRATE_OPERATOR`, or the login name), the git
+Run reports now record the operator (`SCHEMA_OPS_OPERATOR`, or the login name), the git
 commit, and every governance warning and waiver.
 
 ## Many clusters
@@ -279,10 +287,10 @@ Clusters are declared in `config/inventory/*.yaml`. A **group** names several cl
 a migration created with `new --cluster <group>` rolls out to all of them.
 
 ```bash
-schema-migrate plan  -t INFDBA-1234 -e prod                      # every cluster of the ticket
-schema-migrate apply -t INFDBA-1234 -e prod --label tier=low     # filter by label
-schema-migrate apply -t INFDBA-1234 -e prod -c dba-main-db       # one cluster
-schema-migrate apply -t INFDBA-1234 -e prod --concurrency 20 --max-failures 2
+schema-ops plan  -t INFDBA-1234 -e prod                      # every cluster of the ticket
+schema-ops apply -t INFDBA-1234 -e prod --label tier=low     # filter by label
+schema-ops apply -t INFDBA-1234 -e prod -c dba-main-db       # one cluster
+schema-ops apply -t INFDBA-1234 -e prod --concurrency 20 --max-failures 2
 ```
 
 A rollout migrates the canary cluster first and stops if it fails. The remaining clusters
@@ -326,9 +334,9 @@ them unset to be prompted:
 
 | Variable | Meaning |
 | --- | --- |
-| `SCHEMA_MIGRATE_USER`, `SCHEMA_MIGRATE_PASSWORD` | Used for every environment |
-| `SCHEMA_MIGRATE_<ENV>_USER`, `SCHEMA_MIGRATE_<ENV>_PASSWORD` | Override for one environment, e.g. `SCHEMA_MIGRATE_PROD_USER` |
-| `SCHEMA_MIGRATE_ROOT` | Checkout that holds `config/` and `migrations/` (default: current directory) |
+| `SCHEMA_OPS_USER`, `SCHEMA_OPS_PASSWORD` | Used for every environment |
+| `SCHEMA_OPS_<ENV>_USER`, `SCHEMA_OPS_<ENV>_PASSWORD` | Override for one environment, e.g. `SCHEMA_OPS_PROD_USER` |
+| `SCHEMA_OPS_ROOT` | Checkout that holds `config/` and `migrations/` (default: current directory) |
 | `EDITOR` | Editor used by `new` and `edit` (default: `vi`) |
 
 Inside the `dba-tools-db` Nomad namespace the environment is taken from
@@ -383,14 +391,14 @@ GitHub Actions runs `.github/workflows/ci.yml` on every push:
 
 `.github/workflows/promotion-order.yml` runs on every pull request and fails when a UAT or
 PROD migration was not promoted from the environment below. For every ticket the pull
-request touches, `schema-migrate check-promotions` requires that each UAT and PROD file:
+request touches, `schema-ops check-promotions` requires that each UAT and PROD file:
 
 - has a `promotion.yaml` written by `promote`, from DEV to UAT or from UAT to PROD;
 - is listed in that record and was not edited after it was promoted;
 - still has its source file in the environment below, unchanged since the promotion.
 
 The reason also appears with a ❌ in the migration summary comment. To fix a failure, create
-the migration in DEV with `schema-migrate new`, apply it, and `promote` it one step at a time.
+the migration in DEV with `schema-ops new`, apply it, and `promote` it one step at a time.
 
 CI has no database access, so it cannot tell whether the migration was executed in the
 environment below. `promote` checks that, unless it was run with `--attest`.
@@ -401,11 +409,11 @@ status check **Promotion order**. GitHub offers these rules on public repositori
 private ones with a paid plan (Pro, Team or Enterprise).
 
 Only tickets the pull request touches are checked, so older files do not block new work. Run
-`schema-migrate check-promotions` without arguments to check every ticket in the repository.
+`schema-ops check-promotions` without arguments to check every ticket in the repository.
 
 ### Migration policy check on pull requests
 
-`.github/workflows/migration-policy.yml` runs `schema-migrate policy check` on every added
+`.github/workflows/migration-policy.yml` runs `schema-ops policy check` on every added
 or changed migration file, at the severities of that file's environment. When
 `config/` changes, every migration file is checked again. Make **Migration policy** a
 required check the same way as **Promotion order**. For DBA review of UAT and PROD files,
@@ -416,7 +424,7 @@ add a `CODEOWNERS` entry such as `/migrations/uat/ @your-org/dba` and
 
 `.github/workflows/migration-summary.yml` runs on every pull request that touches
 `migrations/`. It lists the `.sql` files the pull request adds or changes, runs
-`schema-migrate summary --markdown` on them and posts the result as one comment: environment,
+`schema-ops summary --markdown` on them and posts the result as one comment: environment,
 cluster, schema (marked "new" when the file creates it), ticket, file name, lint and
 destructive-change results, and the SQL itself. Each push edits the same comment instead of
 adding another. Pull requests from forks are skipped, because their token cannot comment.
@@ -424,7 +432,7 @@ adding another. Pull requests from forks are skipped, because their token cannot
 The summary is built in CI from the files in the pull request, not from the developer's
 machine. That way it is always there, needs no GitHub CLI or token on laptops, matches what
 will be merged, and stays correct when files are edited after `new`. To see it locally, run
-`schema-migrate summary --markdown <files>`, or `schema-migrate summary -t INFDBA-1234 -e dev`.
+`schema-ops summary --markdown <files>`, or `schema-ops summary -t INFDBA-1234 -e dev`.
 
 ### Using GitLab instead
 
@@ -437,7 +445,7 @@ is not run on GitHub. To move the project to GitLab:
    `docker:dind` service and sets `TESTCONTAINERS_HOST_OVERRIDE`.
 4. For the merge request comment, create a project access token with the `api` scope and
    the Reporter role, and store it as a masked CI/CD variable named
-   `SCHEMA_MIGRATE_GITLAB_TOKEN`. The `migration-summary` job posts and updates one note on
+   `SCHEMA_OPS_GITLAB_TOKEN`. The `migration-summary` job posts and updates one note on
    the merge request, as the GitHub workflow does.
 5. The `promotion-order` job fails merge requests that skip an environment. Turn on
    "Pipelines must succeed" in the merge request settings to block the merge.
@@ -462,7 +470,7 @@ uv run pytest -m integration   # real MySQL and MariaDB via Testcontainers; need
 ```
 
 The integration matrix is MySQL 8.0 and 8.4 and MariaDB 10.11 and 11.4. Narrow it with
-`SCHEMA_MIGRATE_TEST_IMAGES=mariadb:11.4`.
+`SCHEMA_OPS_TEST_IMAGES=mariadb:11.4`.
 
 ```
 src/schema_change_ops/

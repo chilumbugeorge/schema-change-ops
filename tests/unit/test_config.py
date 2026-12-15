@@ -233,9 +233,9 @@ class TestCredentials:
     def test_scoped_variables_win_over_unscoped(self) -> None:
         provider = EnvironmentCredentialProvider(
             {
-                "SCHEMA_MIGRATE_USER": "generic",
-                "SCHEMA_MIGRATE_PASSWORD": "generic-pw",
-                "SCHEMA_MIGRATE_PROD_USER": "prod-dba",
+                "SCHEMA_OPS_USER": "generic",
+                "SCHEMA_OPS_PASSWORD": "generic-pw",
+                "SCHEMA_OPS_PROD_USER": "prod-dba",
             }
         )
         prod = provider.credentials(Environment.PROD)
@@ -256,7 +256,7 @@ class TestCredentials:
         assert [secret for _, secret in asked] == [False, True]
 
     def test_missing_credentials_name_the_variables(self) -> None:
-        with pytest.raises(ConfigError, match="SCHEMA_MIGRATE_DEV_USER"):
+        with pytest.raises(ConfigError, match="SCHEMA_OPS_DEV_USER"):
             EnvironmentCredentialProvider({}).credentials(Environment.DEV)
 
 

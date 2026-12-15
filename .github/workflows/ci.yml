@@ -28,7 +28,7 @@ jobs:
       - run: uv run ruff check --output-format=github .
       - run: uv run mypy
       - run: uv run bandit -q -c pyproject.toml -r src
-      - run: uv run schema-migrate inventory validate
+      - run: uv run schema-ops inventory validate
 
   unit:
     name: Unit tests (Python ${{ matrix.python }})
@@ -73,7 +73,7 @@ jobs:
       - run: uv sync --frozen
       - run: uv run pytest -m integration --junitxml=report.xml
         env:
-          SCHEMA_MIGRATE_TEST_IMAGES: ${{ matrix.image }}
+          SCHEMA_OPS_TEST_IMAGES: ${{ matrix.image }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -111,6 +111,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            SCHEMA_MIGRATE_BUILD_SHA=${{ github.sha }}
+            SCHEMA_OPS_BUILD_SHA=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

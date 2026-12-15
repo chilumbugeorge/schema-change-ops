@@ -36,4 +36,4 @@ jobs:
             echo "No migration files changed"
             exit 0
           fi
-          uv run --no-dev schema-migrate check-promotions -- "${files[@]}"
+          uv run --no-dev schema-ops check-promotions -- "${files[@]}"

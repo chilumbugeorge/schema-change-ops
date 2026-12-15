@@ -105,6 +105,33 @@ RULES: dict[str, Rule] = {
             Level.WARNING,
         ),
         Rule("foreign-key", "FOREIGN KEY constraints complicate online changes", Level.WARNING),
+        Rule(
+            "check-constraint",
+            "CHECK constraints reject writes at the database; validate in the application",
+            Level.WARNING,
+        ),
+        Rule("wide-varchar", "a VARCHAR is wider than max_varchar_length", Level.WARNING),
+        Rule("enum-type", "ENUM/SET columns need an ALTER to change their values", Level.WARNING),
+        Rule(
+            "uuid-primary-key",
+            "a UUID primary key fragments InnoDB and widens every index",
+            Level.WARNING,
+        ),
+        Rule(
+            "generated-column",
+            "generated (virtual or stored) columns are hard to change and to copy online",
+            Level.WARNING,
+        ),
+        Rule(
+            "stored-program",
+            "a trigger, function, procedure or event hides logic in the database and clashes "
+            "with pt-osc triggers",
+            Level.ERROR,
+            _STRICT_ABOVE_DEV,
+        ),
+        Rule(
+            "view", "a view is created or changed; check its DEFINER and ALGORITHM", Level.WARNING
+        ),
         Rule("column-comment", "a new column has no COMMENT", Level.OFF),
         Rule(
             "not-null-default",
@@ -148,6 +175,13 @@ STATEMENT_RULES = (
     "timestamp-type",
     "auto-increment-type",
     "foreign-key",
+    "check-constraint",
+    "wide-varchar",
+    "enum-type",
+    "uuid-primary-key",
+    "generated-column",
+    "stored-program",
+    "view",
     "column-comment",
     "not-null-default",
     "insert-column-list",
@@ -180,7 +214,24 @@ def check_statement(statement: Statement, governance: GovernanceSettings) -> lis
     reason = destructive_reason(statement)
     if reason is not None:
         hits.append(Hit("destructive", reason))
-    if statement.kind is StatementKind.OTHER and not _allowed_other(statement, governance):
+    program = database_object(statement)
+    if program == "VIEW":
+        hits.append(
+            Hit(
+                "view",
+                f"'{_first_words(statement, 3)}': views run as their DEFINER, can fall back to "
+                "slow temporary tables and break silently when a table changes",
+            )
+        )
+    elif program is not None:
+        hits.append(
+            Hit(
+                "stored-program",
+                f"CREATE/ALTER {program}: logic in the database is hard to test, version and "
+                "debug; triggers clash with the triggers pt-online-schema-change creates",
+            )
+        )
+    elif statement.kind is StatementKind.OTHER and not _allowed_other(statement, governance):
         hits.append(
             Hit(
                 "unclassified-statement",
@@ -300,6 +351,25 @@ def _has_literal_password(statement: Statement) -> bool:
         if words[0] == "SET" and len(words) > 1 and words[1] == "PASSWORD" and before == "=":
             return True
     return False
+
+
+_PROGRAMS = {"VIEW", "TRIGGER", "FUNCTION", "PROCEDURE", "EVENT"}
+_PROGRAM_PREFIX = {"OR", "REPLACE", "ALGORITHM", "DEFINER", "SQL", "SECURITY", "AGGREGATE", "IF"}
+
+
+def database_object(statement: Statement) -> str | None:
+    """VIEW, TRIGGER, FUNCTION, PROCEDURE or EVENT for a CREATE or ALTER of one, else None."""
+    words = statement.words
+    if len(words) < 2 or words[0] not in {"CREATE", "ALTER"}:
+        return None
+    if words[1] not in _PROGRAMS | _PROGRAM_PREFIX:
+        return None
+    for current in words[1:]:
+        if current in _PROGRAMS:
+            return current
+        if current in {"TABLE", "INDEX", "DATABASE", "SCHEMA", "USER", "ROLE", "AS", "ON"}:
+            return None
+    return None
 
 
 def _allowed_other(statement: Statement, governance: GovernanceSettings) -> bool:

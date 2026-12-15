@@ -53,7 +53,8 @@ class TestStatementRules:
             ("ALTER TABLE a RENAME TO b", "destructive:error"),
             ("DELETE FROM t WHERE 1 = 1", "destructive:error"),
             ("DROP TABLE t", "destructive:error"),
-            (TRIGGER, "unclassified-statement:error"),
+            (TRIGGER, "stored-program:error"),
+            ("OPTIMIZE TABLE t", "unclassified-statement:error"),
             ("ALTER TABLE t ADD COLUMN c int, ALGORITHM=COPY", "blocking-alter:error"),
             ("CREATE INDEX i ON t (a) LOCK=EXCLUSIVE", "blocking-alter:error"),
             ("ALTER TABLE t MODIFY COLUMN a tinyint", "column-type-change:warning"),
@@ -69,7 +70,6 @@ class TestStatementRules:
             "SET @batch := 10",
             "SET SESSION lock_wait_timeout = 5",
             "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
-            "CREATE OR REPLACE VIEW v AS SELECT 1",
             "ANALYZE TABLE t",
             "ALTER TABLE t ADD COLUMN c int, ALGORITHM=INSTANT",
             "ALTER TABLE t RENAME COLUMN a TO b",
@@ -84,9 +84,10 @@ class TestStatementRules:
         assert rules(sql) == ["account-change:warning"]
 
     def test_severity_depends_on_environment(self) -> None:
-        sql = "CREATE TRIGGER x BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1"
-        assert rules(sql, Environment.DEV) == ["unclassified-statement:warning"]
-        assert rules(sql, Environment.UAT) == ["unclassified-statement:error"]
+        assert rules("OPTIMIZE TABLE t", Environment.DEV) == ["unclassified-statement:warning"]
+        assert rules("OPTIMIZE TABLE t", Environment.UAT) == ["unclassified-statement:error"]
+        assert rules(TRIGGER, Environment.DEV) == ["stored-program:warning"]
+        assert rules(TRIGGER, Environment.PROD) == ["stored-program:error"]
 
     def test_destructive_is_waived_by_the_flag(self) -> None:
         (finding,) = script_findings(
@@ -101,14 +102,15 @@ class TestStatementRules:
         governance = GovernanceSettings.model_validate(
             {
                 "allowed_session_variables": ["foreign_key_checks"],
-                "allowed_other_statements": ["create trigger"],
+                "allowed_other_statements": ["optimize table"],
                 "rules": {
                     "account-change": {"severity": "error", "environments": {"dev": "off"}},
+                    "stored-program": {"severity": "off"},
                 },
             }
         )
         sql = (
-            "SET foreign_key_checks = 0; GRANT SELECT ON d.* TO a;"
+            "SET foreign_key_checks = 0; GRANT SELECT ON d.* TO a; OPTIMIZE TABLE t;"
             "CREATE TRIGGER x BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1"
         )
         prod = script_findings(parse_script(sql), Environment.PROD, governance)
@@ -450,3 +452,63 @@ class TestSyntaxAndSchemaRules:
         result = run("policy", "check", str(bad.path.relative_to(run.workspace.root)))
         assert result.exit_code == 1
         assert "ERROR syntax (statement 2): 'crate' does not start a SQL statement" in result.output
+
+
+MARIADB_COLUMN_FORMS = [
+    "CREATE TABLE t (id int PRIMARY KEY, a int, b int AS (a + 1) PERSISTENT)",
+    "CREATE TABLE t (id int PRIMARY KEY, b blob COMPRESSED) ROW_FORMAT=COMPRESSED",
+    "CREATE TABLE t (id int PRIMARY KEY, p point NOT NULL, SPATIAL INDEX sp_p (p))",
+    "CREATE TABLE t (id int PRIMARY KEY, ip inet6 NULL)",
+]
+
+
+class TestDatabaseStandards:
+    @pytest.mark.parametrize(
+        ("sql", "expected"),
+        [
+            ("CREATE TABLE t (id int PRIMARY KEY, n varchar(256) NULL)", "wide-varchar:warning"),
+            ("ALTER TABLE t ADD COLUMN n varchar(1000) NULL", "wide-varchar:warning"),
+            ("CREATE TABLE t (id int PRIMARY KEY, s enum('a', 'b'))", "enum-type:warning"),
+            ("CREATE TABLE t (id int PRIMARY KEY, s set('a', 'b'))", "enum-type:warning"),
+            ("CREATE TABLE t (id char(36) NOT NULL, PRIMARY KEY (id))", "uuid-primary-key:warning"),
+            ("CREATE TABLE t (id uuid PRIMARY KEY)", "uuid-primary-key:warning"),
+            ("CREATE TABLE t (id binary(16) DEFAULT (uuid()) PRIMARY KEY)", "uuid-primary-key:warning"),  # noqa: E501
+            ("CREATE TABLE t (id int PRIMARY KEY, a int, b int AS (a + 1) VIRTUAL)", "generated-column:warning"),  # noqa: E501
+            ("ALTER TABLE t ADD COLUMN b int GENERATED ALWAYS AS (a * 2) STORED", "generated-column:warning"),  # noqa: E501
+            ("CREATE TABLE t (id int PRIMARY KEY, a int, CONSTRAINT chk_a CHECK (a > 0))", "check-constraint:warning"),  # noqa: E501
+            ("CREATE TABLE t (id int PRIMARY KEY, a int CHECK (a > 0))", "check-constraint:warning"),  # noqa: E501
+            ("ALTER TABLE t ADD CONSTRAINT chk_a CHECK (a > 0)", "check-constraint:warning"),
+            ("CREATE DEFINER=`app`@`%` TRIGGER trg BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1", "stored-program:error"),  # noqa: E501
+            ("CREATE FUNCTION f() RETURNS int DETERMINISTIC RETURN 1", "stored-program:error"),
+            ("CREATE OR REPLACE PROCEDURE p() SELECT 1", "stored-program:error"),
+            ("CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO DELETE FROM t WHERE id < 0", "stored-program:error"),  # noqa: E501
+            ("CREATE VIEW v AS SELECT 1", "view:warning"),
+            ("CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW v AS SELECT 1", "view:warning"),  # noqa: E501
+            ("ALTER VIEW v AS SELECT 2", "view:warning"),
+        ],
+    )  # fmt: skip
+    def test_standard_rule_fires(self, sql: str, expected: str) -> None:
+        assert rules(sql) == [expected]
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "CREATE TABLE t (id int PRIMARY KEY, n varchar(255) NULL)",
+            "CREATE TABLE event (id int PRIMARY KEY)",
+            "CREATE TABLE t (id bigint unsigned PRIMARY KEY, u char(36) NOT NULL, UNIQUE KEY uq_u (u))",  # noqa: E501
+        ],
+    )
+    def test_standard_rules_stay_quiet(self, sql: str) -> None:
+        assert rules(sql) == []
+
+    @pytest.mark.parametrize("sql", MARIADB_COLUMN_FORMS)
+    def test_mariadb_column_forms_are_not_syntax_errors(self, sql: str) -> None:
+        assert "syntax:error" not in rules(sql)
+
+    def test_routines_are_warnings_in_dev(self) -> None:
+        assert rules(TRIGGER, Environment.DEV) == ["stored-program:warning"]
+
+    def test_teams_set_the_varchar_limit(self) -> None:
+        governance = GovernanceSettings.model_validate({"max_varchar_length": 1000})
+        sql = "CREATE TABLE t (id int PRIMARY KEY, n varchar(1000) NULL)"
+        assert script_findings(parse_script(sql), Environment.PROD, governance) == []

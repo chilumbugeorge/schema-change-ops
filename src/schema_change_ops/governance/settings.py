@@ -11,7 +11,7 @@ import re
 from enum import StrEnum
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from schema_change_ops.domain.models import AlterStrategy, Environment
 
@@ -62,12 +62,8 @@ DEFAULT_SESSION_VARIABLES = (
     "group_concat_max_len",
 )
 
-DEFAULT_OTHER_STATEMENTS = (
-    "ANALYZE TABLE",
-    "CREATE VIEW",
-    "CREATE OR REPLACE VIEW",
-    "ALTER VIEW",
-)
+# Views, triggers and routines have their own rules (view, stored-program).
+DEFAULT_OTHER_STATEMENTS = ("ANALYZE TABLE",)
 
 
 class GovernanceSettings(_Model):
@@ -82,6 +78,8 @@ class GovernanceSettings(_Model):
     naming_pattern: str = r"^[a-z][a-z0-9_]*$"
     allowed_engines: tuple[str, ...] = ("InnoDB",)
     allowed_charsets: tuple[str, ...] = ("utf8mb4",)
+    # VARCHAR columns wider than this many characters are reported by wide-varchar.
+    max_varchar_length: int = Field(default=255, ge=1)
     rules: dict[str, RuleOverride] = {}
     environments: dict[Environment, EnvironmentGovernance] = {}
 

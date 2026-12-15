@@ -18,7 +18,7 @@ clusters:
     proxy_name: shared
 
 # A group lets one reviewed migration roll out to several clusters. Create the migration
-# with `schema-migrate new --cluster <group>`.
+# with `schema-ops new --cluster <group>`.
 #
 # groups:
 #   accounts:

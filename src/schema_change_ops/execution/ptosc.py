@@ -96,7 +96,7 @@ def _option_value(value: str) -> str:
 
 def write_defaults_file(credentials: Credentials) -> Path:
     """Write a client option file readable only by the current user."""
-    handle, name = tempfile.mkstemp(prefix="schema-migrate-", suffix=".cnf")
+    handle, name = tempfile.mkstemp(prefix="schema-ops-", suffix=".cnf")
     with os.fdopen(handle, "w", encoding="utf-8") as stream:
         stream.write(
             "[client]\n"

@@ -30,7 +30,7 @@ lint:
     - uv run ruff check .
     - uv run mypy
     - uv run bandit -q -c pyproject.toml -r src
-    - uv run schema-migrate inventory validate
+    - uv run schema-ops inventory validate
 
 unit:
   extends: .python
@@ -84,15 +84,15 @@ promotion-order:
       git diff -z --name-only --no-renames "$CI_MERGE_REQUEST_DIFF_BASE_SHA" HEAD -- migrations/ > changed
       mapfile -d '' -t files < changed
       [ "${#files[@]}" -eq 0 ] && exit 0
-      uv run schema-migrate check-promotions -- "${files[@]}"
+      uv run schema-ops check-promotions -- "${files[@]}"
 
 # Posts the migration summary as a merge request note, edited on every push. Needs a project
-# access token (api scope, Reporter role) in the masked variable SCHEMA_MIGRATE_GITLAB_TOKEN.
+# access token (api scope, Reporter role) in the masked variable SCHEMA_OPS_GITLAB_TOKEN.
 migration-summary:
   extends: .python
   stage: lint
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $SCHEMA_MIGRATE_GITLAB_TOKEN'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $SCHEMA_OPS_GITLAB_TOKEN'
       changes: [migrations/**/*]
   variables:
     GIT_DEPTH: 0
@@ -102,11 +102,11 @@ migration-summary:
       git fetch -q origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
       mapfile -t files < <(git diff --name-only --diff-filter=AMR "$CI_MERGE_REQUEST_DIFF_BASE_SHA"...HEAD -- migrations/ | grep '\.sql$' || true)
       [ "${#files[@]}" -eq 0 ] && exit 0
-      uv run schema-migrate summary --markdown "${files[@]}" > summary.md
+      uv run schema-ops summary --markdown "${files[@]}" > summary.md
       api="$CI_API_V4_URL/projects/$CI_PROJECT_ID/merge_requests/$CI_MERGE_REQUEST_IID/notes"
-      auth="PRIVATE-TOKEN: $SCHEMA_MIGRATE_GITLAB_TOKEN"
+      auth="PRIVATE-TOKEN: $SCHEMA_OPS_GITLAB_TOKEN"
       existing=$(curl -sf -H "$auth" "$api?per_page=100" \
-        | jq -r '[.[] | select(.body | startswith("<!-- schema-migrate-summary -->"))][0].id // empty')
+        | jq -r '[.[] | select(.body | startswith("<!-- schema-ops-summary -->"))][0].id // empty')
       body=$(jq -Rs '{body: .}' < summary.md)
       if [ -n "$existing" ]; then
         curl -sf -X PUT -H "$auth" -H "Content-Type: application/json" -d "$body" "$api/$existing" > /dev/null

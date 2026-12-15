@@ -41,7 +41,7 @@ jobs:
           if [ "${#files[@]}" -eq 0 ]; then
             : > summary.md
           else
-            uv run schema-migrate summary --markdown "${files[@]}" > summary.md
+            uv run schema-ops summary --markdown "${files[@]}" > summary.md
           fi
       - name: Post or update the comment
         env:
@@ -49,7 +49,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
-          marker='<!-- schema-migrate-summary -->'
+          marker='<!-- schema-ops-summary -->'
           existing=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
             --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" \
             | head -n 1)

@@ -16,7 +16,7 @@ from schema_change_ops.sql.statements import Script, StatementKind
 
 # Set by the image build in CI, where the image has no .git folder: the commit it was built
 # from. Images are only pushed from the release branch, so it stands in for the git checks.
-BUILD_SHA_VARIABLE = "SCHEMA_MIGRATE_BUILD_SHA"
+BUILD_SHA_VARIABLE = "SCHEMA_OPS_BUILD_SHA"
 _GIT_TIMEOUT_SECONDS = 30
 
 

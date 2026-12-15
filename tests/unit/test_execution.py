@@ -24,6 +24,7 @@ from schema_change_ops.safety.checks import (
     advisory_lock,
     check_engine,
     check_replica_lag,
+    check_table_size,
     check_writable_primary,
 )
 from schema_change_ops.service import Workspace
@@ -36,6 +37,7 @@ from tests.unit.fakes import (
     RecordingRunner,
 )
 
+GIB = 1024**3
 ENDPOINT = ResolvedEndpoint("primary.main.uat", "replica.main.uat", 3306)
 SQL = (
     "CREATE DATABASE IF NOT EXISTS app_dev;\n"
@@ -228,6 +230,60 @@ class TestChecks:
         no_replica = ResolvedEndpoint("p", None, 3306)
         assert check_replica_lag(connector, no_replica, Environment.UAT, 3).passed
         assert not check_replica_lag(connector, ENDPOINT, Environment.UAT, 3).passed
+
+    def test_table_size_below_the_warning_reports_size_and_space_needed(self) -> None:
+        server = FakeServer(table_sizes={("app", "t"): 3 * GIB, ("app", "other"): 50 * GIB})
+        result = check_table_size(
+            FakeDatabase(server),
+            Engine.MARIADB,
+            [("app", "t")],
+            warn_bytes=10 * GIB,
+            space_factor=2.0,
+        )
+        assert result.passed
+        assert not result.warning
+        assert result.detail == "pt-osc may rebuild app.t 3.0 GiB (needs ~6.0 GiB free)"
+
+    def test_table_size_at_or_above_the_warning_warns_but_passes(self) -> None:
+        server = FakeServer(table_sizes={("app", "small"): GIB, ("app", "big"): 40 * GIB})
+        result = check_table_size(
+            FakeDatabase(server),
+            Engine.MARIADB,
+            [("app", "small"), ("app", "big")],
+            warn_bytes=10 * GIB,
+            space_factor=2.5,
+        )
+        assert result.passed
+        assert result.warning
+        assert result.detail.startswith(
+            "pt-osc may rebuild app.big 40.0 GiB (needs ~100.0 GiB free), app.small 1.0 GiB"
+        )
+        assert "app.big is at or above the 10.0 GiB warning size" in result.detail
+        assert "at least 2.5x the table size free" in result.detail
+
+    def test_table_size_skips_tables_that_do_not_exist_yet(self) -> None:
+        result = check_table_size(
+            FakeDatabase(FakeServer()),
+            Engine.MARIADB,
+            [("app", "new")],
+            warn_bytes=1,
+            space_factor=2.0,
+        )
+        assert result.passed
+        assert not result.warning
+        assert "no existing table" in result.detail
+
+    def test_table_size_turns_off_mysql_stats_cache(self) -> None:
+        mysql = FakeServer(version="8.4.3", table_sizes={("app", "t"): GIB})
+        check_table_size(
+            FakeDatabase(mysql), Engine.MYSQL, [("app", "t")], warn_bytes=GIB, space_factor=2.0
+        )
+        assert mysql.stats_expiry_disabled
+        mariadb = FakeServer(table_sizes={("app", "t"): GIB})
+        check_table_size(
+            FakeDatabase(mariadb), Engine.MARIADB, [("app", "t")], warn_bytes=GIB, space_factor=2.0
+        )
+        assert not mariadb.stats_expiry_disabled
 
     def test_advisory_lock_refuses_a_second_run(self) -> None:
         with advisory_lock(FakeDatabase(FakeServer()), "schema_ops"):
@@ -439,12 +495,52 @@ class TestMigrator:
         )
         result = uat.run()
         assert result.status is ClusterStatus.SUCCEEDED
-        assert [c.name for c in result.checks] == ["engine", "writable-primary", "replica-lag"]
+        assert [c.name for c in result.checks] == [
+            "engine",
+            "writable-primary",
+            "replica-lag",
+            "table-size",
+        ]
         assert len(uat.server.executed) == 3
         (command,) = uat.runner.commands
         assert command[-2:] == ["h=primary.main.uat,P=3306,D=app_test,t=t", "--execute"]
         assert command[command.index("--alter") + 1] == "ADD COLUMN IF NOT EXISTS note varchar(20)"
         assert 'user="dba_uat"' in uat.runner.defaults[0]
+
+    def test_large_pt_osc_table_warns_in_plan_and_apply_without_blocking(
+        self, workspace: Workspace, write_migration: MigrationWriter
+    ) -> None:
+        server = FakeServer(table_sizes={("app_test", "t"): 25 * GIB})
+        uat = Harness(workspace, server, Environment.UAT)
+        _uat_migration(write_migration)
+        planned = uat.run(dry_run=True)
+        (size,) = [c for c in planned.checks if c.name == "table-size"]
+        assert size.warning
+        assert "app_test.t 25.0 GiB (needs ~50.0 GiB free)" in size.detail
+        assert planned.status is ClusterStatus.PLANNED
+        applied = uat.run()
+        assert applied.status is ClusterStatus.SUCCEEDED
+        assert any(c.warning for c in applied.checks)
+        assert len(uat.runner.commands) == 1
+
+    def test_no_table_size_check_without_pt_osc_or_when_turned_off(
+        self, workspace: Workspace, write_migration: MigrationWriter
+    ) -> None:
+        server = FakeServer(table_sizes={("app_test", "t"): 25 * GIB})
+        uat = Harness(workspace, server, Environment.UAT)
+        _uat_migration(write_migration)
+        direct = uat.run(dry_run=True, strategy=AlterStrategy.DIRECT)
+        assert "table-size" not in [c.name for c in direct.checks]
+        settings = workspace.settings.model_copy(
+            update={
+                "pt_osc": workspace.settings.pt_osc.model_copy(
+                    update={"table_size_warning_gb": None}
+                )
+            }
+        )
+        uat.migrator._settings = settings
+        off = uat.run(dry_run=True)
+        assert "table-size" not in [c.name for c in off.checks]
 
     def test_lagging_replica_blocks_uat(
         self, workspace: Workspace, write_migration: MigrationWriter

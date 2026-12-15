@@ -181,3 +181,15 @@ def test_auto_falls_back_to_pt_osc_when_instant_is_refused(rig: Rig) -> None:
     indexes = rig.server.sql("SHOW INDEX FROM it_dev.orders WHERE Key_name = 'ix_note'")
     assert len(indexes) == 1
     assert rig.server.sql("SHOW TABLES FROM it_dev LIKE '\\_orders\\_old'")
+
+
+def test_plan_reports_the_size_of_tables_pt_osc_may_rebuild(rig: Rig) -> None:
+    rig.write(FIRST, CREATE)
+    assert rig.apply().status is ClusterStatus.SUCCEEDED
+    rig.write(SECOND, "USE it_dev;\nALTER TABLE orders ADD INDEX ix_note (note);\n")
+    result = rig.apply(dry_run=True, strategy=AlterStrategy.AUTO)
+    assert result.status is ClusterStatus.PLANNED, result.error
+    (size,) = [check for check in result.checks if check.name == "table-size"]
+    assert size.passed
+    assert not size.warning
+    assert size.detail.startswith("pt-osc may rebuild it_dev.orders 0.0 GiB")

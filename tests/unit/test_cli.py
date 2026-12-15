@@ -609,3 +609,21 @@ def test_apply_records_audit_fields(run: Cli, write_migration: MigrationWriter) 
     assert attempt["status"] == "Executed"
     assert attempt["executed_by"] == "dba"
     assert attempt["override_reason"] == "hotfix INFDBA-9"
+
+
+def test_table_size_warning_is_printed_as_a_warning(capsys: pytest.CaptureFixture[str]) -> None:
+    from schema_change_ops.execution.migrator import ClusterResult, ClusterStatus  # noqa: PLC0415
+    from schema_change_ops.safety.checks import CheckResult  # noqa: PLC0415
+
+    result = ClusterResult(
+        "dba-main-db",
+        ClusterStatus.PLANNED,
+        checks=[
+            CheckResult("engine", True, "mariadb 10.11"),
+            CheckResult("table-size", True, "pt-osc may rebuild app.t 42.0 GiB", warning=True),
+        ],
+    )
+    cli._print_cluster(result)
+    out = capsys.readouterr().out
+    assert "check engine: ok - mariadb 10.11" in out
+    assert "check table-size: WARNING - pt-osc may rebuild app.t 42.0 GiB" in out

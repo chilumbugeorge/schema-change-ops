@@ -174,6 +174,7 @@ check has no override: merging such a file takes someone who may bypass the requ
 | Already executed | Files recorded as `Executed` are skipped |
 | Drift | A file whose content changed after it was executed is refused, by `apply` and by `promote` |
 | Replica lag | In UAT and PROD, a replica more than 3 seconds behind fails the check |
+| Table size | When an ALTER may go to pt-osc, reports each table's size and the free disk it needs; warns at 10 GiB or more, never blocks (see [Disk space for pt-osc](#disk-space-for-pt-osc)) |
 | PROD confirmation | `apply` in PROD needs `--confirm prod`, or typing `prod` at the prompt |
 
 ### Online schema changes
@@ -218,6 +219,36 @@ The pt-osc limits are in `config/settings.yaml` under `pt_osc` and default to th
 the script used: `--max-load` and `--critical-load` of `Threads_running=1500`,
 `lock_wait_timeout=1`, `--max-lag 3s`, replica lag checking, the `percona.dsns` recursion
 table and `--no-drop-old-table`. The old table is left in place for you to drop.
+
+### Disk space for pt-osc
+
+pt-osc builds a full copy of the table next to the original. With row-based binary logging,
+every copied row is also written to the binlog, on the primary and on every replica. Because
+`--no-drop-old-table` keeps the old table, that space is not given back until someone drops
+`_<table>_old`. Plan for free disk of at least twice the table's size on each server.
+
+Before any ALTER that may go to pt-osc (`pt-osc`, or `auto` in case INSTANT is refused),
+`plan` and `apply` read the table's data and index size from `information_schema.TABLES`
+and show it as the `table-size` check:
+
+```text
+  check table-size: WARNING - pt-osc may rebuild app.orders 42.0 GiB (needs ~84.0 GiB free).
+  app.orders is at or above the 10.0 GiB warning size: make sure the primary and every
+  replica have at least 2x the table size free on the data and binlog disks before you apply
+```
+
+The check is advisory: it never stops a run. The tool connects with your database login only,
+and MySQL has no SQL view of free disk, so it cannot see how much space a server has. Run
+`plan` first and check free disk on the servers (or in your monitoring) before `apply` when
+the warning appears. On MySQL 8 the tool sets `information_schema_stats_expiry = 0` for its
+own session so the size is current rather than up to a day old.
+
+Two settings under `pt_osc` in `config/settings.yaml` control it:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `table_size_warning_gb` | `10` | Warn when a table is at least this many GiB; `null` turns the check off |
+| `free_space_factor` | `2.0` | Free disk to ask for, as a multiple of the table size |
 
 ## Governance
 

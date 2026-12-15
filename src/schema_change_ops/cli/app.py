@@ -43,7 +43,7 @@ from schema_change_ops.sql.idempotency import make_idempotent
 from schema_change_ops.sql.lint import Severity, lint_sql
 from schema_change_ops.sql.statements import parse_script
 from schema_change_ops.store.promotion import promote as promote_ticket
-from schema_change_ops.store.promotion import promotion_source, read_lineage
+from schema_change_ops.store.promotion import promotion_source, read_lineage, require_promotable
 from schema_change_ops.summary import locate, summarize, to_markdown, to_text
 
 app = typer.Typer(
@@ -833,7 +833,7 @@ def promote(
     settings = workspace.settings
     source = promotion_source(settings, to)
     ticket = settings.validate_ticket(ticket)
-    workspace.store.require_ticket(source, ticket)
+    require_promotable(workspace.store, settings, ticket, to)
     if attest is None:
         work = workspace.resolve_work(source, ticket, Selection())
         missing = _service(state).unapplied(source, work)

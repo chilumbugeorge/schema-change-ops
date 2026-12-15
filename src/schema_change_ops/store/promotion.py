@@ -23,7 +23,11 @@ from schema_change_ops.domain.models import (
     checksum_text,
     migration_filename,
 )
-from schema_change_ops.errors import MigrationExistsError, PromotionError
+from schema_change_ops.errors import (
+    MigrationExistsError,
+    MigrationNotFoundError,
+    PromotionError,
+)
 from schema_change_ops.sql.rename import rename_schema_name, rename_schemas
 from schema_change_ops.sql.statements import parse_script
 from schema_change_ops.store.repository import LINEAGE_FILE, MigrationStore
@@ -79,6 +83,49 @@ def promotion_source(settings: Settings, target: Environment) -> Environment:
     return source
 
 
+def require_promotable(
+    store: MigrationStore, settings: Settings, ticket: str, target: Environment
+) -> list[Migration]:
+    """The source migrations for promoting ``ticket`` into ``target``.
+
+    When the ticket is missing from the environment just below ``target``, the error says
+    where the ticket is now and which promotion comes next, because the usual cause is an
+    attempt to skip a step (DEV straight to PROD) rather than a typo in the ticket.
+    """
+    source = promotion_source(settings, target)
+    if store.ticket_dirs(source, ticket):
+        return store.require_ticket(source, ticket)
+
+    order = " -> ".join(env.value.upper() for env in settings.promotion_order)
+    found_in = [env for env in settings.promotion_order if store.ticket_dirs(env, ticket)]
+    if not found_in:
+        names = ", ".join(env.value for env in settings.promotion_order)
+        first = settings.first_environment.value
+        raise MigrationNotFoundError(
+            f"ticket {ticket} was not found in any environment ({names}). Check the ticket "
+            f"number, or create the migration in {first} first with 'schema-ops new'"
+        )
+    lines = [
+        f"cannot promote {ticket} to {target.value}: it is not in {source.value} yet.",
+        f"Promotions must go one step at a time, in order: {order}.",
+        f"{ticket} currently exists in: {', '.join(env.value for env in found_in)}.",
+    ]
+    highest = found_in[-1]
+    following = settings.following(highest)
+    below_source = settings.promotion_order.index(highest) < settings.promotion_order.index(source)
+    if below_source and following is not None:
+        lines.append(
+            f"Promote it to {following.value} next: "
+            f"schema-ops promote {ticket} --to {following.value}"
+        )
+    else:
+        lines.append(
+            f"Its {source.value} copy is missing even though it is in {highest.value}; "
+            f"restore {source.value} before promoting to {target.value}"
+        )
+    raise PromotionError("\n".join(lines))
+
+
 def promote(
     store: MigrationStore,
     settings: Settings,
@@ -92,7 +139,7 @@ def promote(
 ) -> PromotionResult:
     """Copy a ticket one step up the promotion order."""
     source = promotion_source(settings, target)
-    migrations = store.require_ticket(source, ticket)
+    migrations = require_promotable(store, settings, ticket, target)
     violations = gate_violations(store, settings, source, migrations)
     if violations:
         raise PromotionError(f"{ticket} cannot leave {source.value}: " + "; ".join(violations))

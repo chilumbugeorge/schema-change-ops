@@ -206,6 +206,8 @@ def test_full_promotion_flow_dev_uat_prod(run: Cli, write_migration: MigrationWr
     assert "has not been fully executed in dev" in early.output
     skipping = run("promote", "INFDBA-1", "--to", "prod")
     assert skipping.exit_code == 1
+    assert "in order: DEV -> UAT -> PROD" in skipping.output
+    assert "schema-ops promote INFDBA-1 --to uat" in skipping.output
 
     assert run("apply", "-t", "INFDBA-1", "--env", "dev").exit_code == 0
     promoted = run("promote", "INFDBA-1", "--to", "uat")

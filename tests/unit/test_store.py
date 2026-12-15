@@ -142,8 +142,34 @@ class TestPromotion:
         self, workspace: Workspace, write_migration: MigrationWriter
     ) -> None:
         write_migration(SQL)
-        with pytest.raises(MigrationNotFoundError):
+        with pytest.raises(PromotionError) as raised:
             do_promote(workspace, Environment.PROD)
+        message = str(raised.value)
+        assert "cannot promote INFDBA-1 to prod: it is not in uat yet" in message
+        assert "in order: DEV -> UAT -> PROD" in message
+        assert "currently exists in: dev." in message
+        assert "schema-ops promote INFDBA-1 --to uat" in message
+
+    def test_an_unknown_ticket_is_reported_as_not_found(self, workspace: Workspace) -> None:
+        with pytest.raises(MigrationNotFoundError, match="not found in any environment"):
+            do_promote(workspace, Environment.PROD, ticket="INFDBA-404")
+
+    def test_a_missing_middle_copy_is_not_sent_back_to_dev(
+        self, workspace: Workspace, write_migration: MigrationWriter
+    ) -> None:
+        write_migration(SQL)
+        do_promote(workspace, Environment.UAT)
+        do_promote(workspace, Environment.PROD)
+        for directory in workspace.store.ticket_dirs(Environment.UAT, "INFDBA-1"):
+            for path in directory.iterdir():
+                path.unlink()
+            directory.rmdir()
+        with pytest.raises(PromotionError) as raised:
+            do_promote(workspace, Environment.PROD)
+        message = str(raised.value)
+        assert "currently exists in: dev, prod." in message
+        assert "uat copy is missing" in message
+        assert "--to" not in message
 
     def test_cannot_promote_into_the_first_environment(self, workspace: Workspace) -> None:
         with pytest.raises(PromotionError, match="first environment"):

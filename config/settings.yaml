@@ -1,4 +1,4 @@
-# Tool settings. Validated on every run; `schema-migrate inventory validate` checks it too.
+# Tool settings. Validated on every run; `schema-ops inventory validate` checks it too.
 
 # A migration is created in the first environment and promoted one step at a time.
 promotion_order: [dev, uat, prod]
@@ -60,8 +60,8 @@ fleet:
   max_failures: 0  # failures tolerated before the remaining clusters are skipped
 
 # Central governance. One rule set, enforced the same way by `lint`, by the
-# "Migration policy" pull request check (`schema-migrate policy check`) and again by
-# `plan`/`apply` right before anything runs. `schema-migrate policy show` prints every rule
+# "Migration policy" pull request check (`schema-ops policy check`) and again by
+# `plan`/`apply` right before anything runs. `schema-ops policy show` prints every rule
 # and its severity per environment.
 #
 # Severities: error (blocks), warning, info, off. A rule with a waiver (destructive, waived
@@ -78,11 +78,12 @@ governance:
   # allowed_session_variables: [names, time_zone, sql_mode, lock_wait_timeout, ...]
   # Statements the tool does not classify are errors in UAT/PROD unless they start with
   # one of these prefixes (the defaults are shown).
-  # allowed_other_statements: [ANALYZE TABLE, CREATE VIEW, CREATE OR REPLACE VIEW, ALTER VIEW]
+  # allowed_other_statements: [ANALYZE TABLE]
   # Schema design rules (the defaults are shown).
   # naming_pattern: '^[a-z][a-z0-9_]*$'
   # allowed_engines: [InnoDB]
   # allowed_charsets: [utf8mb4]
+  # max_varchar_length: 255
   # Change a rule's severity for every environment, for example:
   # rules: {column-comment: warning, foreign-key: error}
   rules: {}

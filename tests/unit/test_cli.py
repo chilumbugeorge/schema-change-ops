@@ -36,8 +36,8 @@ class Cli:
                 self.servers[host].version = "8.4.3"
         self._runner = CliRunner()
         monkeypatch.setattr(cli, "make_connector", lambda *_: FakeConnector(self.servers))
-        monkeypatch.setenv("SCHEMA_MIGRATE_USER", "dba")
-        monkeypatch.setenv("SCHEMA_MIGRATE_PASSWORD", "not-a-real-secret")
+        monkeypatch.setenv("SCHEMA_OPS_USER", "dba")
+        monkeypatch.setenv("SCHEMA_OPS_PASSWORD", "not-a-real-secret")
         monkeypatch.delenv("NOMAD_NAMESPACE", raising=False)
 
     def __call__(self, *args: str, input: str | None = None) -> Result:
@@ -490,7 +490,7 @@ def test_summary_describes_files_for_a_pull_request(
     assert f"Path: {paths[1]}" in text.output
 
     comment = run("summary", "--markdown", *paths).output
-    assert comment.startswith("<!-- schema-migrate-summary -->\n")
+    assert comment.startswith("<!-- schema-ops-summary -->\n")
     assert (
         f"| DEV | dba-main-db | `app_dev` (new) | INFDBA-1 | `{created.filename}` | ✅ |" in comment
     )

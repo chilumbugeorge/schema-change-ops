@@ -230,11 +230,11 @@ class TestChecks:
         assert not check_replica_lag(connector, ENDPOINT, Environment.UAT, 3).passed
 
     def test_advisory_lock_refuses_a_second_run(self) -> None:
-        with advisory_lock(FakeDatabase(FakeServer()), "schema_migrate"):
+        with advisory_lock(FakeDatabase(FakeServer()), "schema_ops"):
             pass
         with (
             pytest.raises(PreflightError, match="another schema migration"),
-            advisory_lock(FakeDatabase(FakeServer(locked=True)), "schema_migrate"),
+            advisory_lock(FakeDatabase(FakeServer(locked=True)), "schema_ops"),
         ):
             pass
 

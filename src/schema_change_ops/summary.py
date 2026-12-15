@@ -17,7 +17,7 @@ from schema_change_ops.sql.statements import StatementKind
 from schema_change_ops.store.promotion import promotion_problems
 
 # Marks the comment CI keeps up to date, so each push edits it instead of adding another.
-COMMENT_MARKER = "<!-- schema-migrate-summary -->"
+COMMENT_MARKER = "<!-- schema-ops-summary -->"
 # GitHub refuses comments over 65,536 characters; long SQL is cut well before that.
 _MAX_SQL_CHARS = 6000
 _MAX_COMMENT_CHARS = 60000
@@ -151,5 +151,5 @@ def to_markdown(summaries: list[MigrationSummary], ticket_label: str) -> str:
             lines.append("_More files changed than fit in one comment; see the diff._")
             break
         lines.append(block)
-    lines.append("_Updated automatically by `schema-migrate summary` on every push._")
+    lines.append("_Updated automatically by `schema-ops summary` on every push._")
     return "\n".join(lines) + "\n"

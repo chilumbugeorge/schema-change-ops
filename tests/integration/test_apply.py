@@ -83,7 +83,7 @@ def test_second_run_is_locked_out_while_one_is_in_progress(rig: Rig) -> None:
     holder = rig.server.connect()
     try:
         with holder.cursor() as cursor:
-            cursor.execute("SELECT GET_LOCK('schema_migrate', 0)")
+            cursor.execute("SELECT GET_LOCK('schema_ops', 0)")
         result = rig.apply()
     finally:
         holder.close()

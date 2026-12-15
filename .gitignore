@@ -9,5 +9,5 @@ __pycache__/
 coverage.xml
 report.xml
 dist/
-# Run reports written by `schema-migrate apply`
+# Run reports written by `schema-ops apply`
 reports/

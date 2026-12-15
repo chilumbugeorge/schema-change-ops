@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.scripts]
-schema-migrate = "schema_change_ops.cli.main:main"
+schema-ops = "schema_change_ops.cli.main:main"
 
 [dependency-groups]
 dev = [

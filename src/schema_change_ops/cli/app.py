@@ -1,4 +1,4 @@
-"""The ``schema-migrate`` command line interface."""
+"""The ``schema-ops`` command line interface."""
 
 from __future__ import annotations
 
@@ -212,7 +212,7 @@ def root(
         Path,
         typer.Option(
             "--root",
-            envvar="SCHEMA_MIGRATE_ROOT",
+            envvar="SCHEMA_OPS_ROOT",
             help="Repository checkout holding config/ and migrations/.",
         ),
     ] = Path(),
@@ -305,10 +305,10 @@ def new(
     typer.echo(to_text(summarize(workspace, migration), settings.ticket_prefix))
     typer.echo(
         "\nCI posts this summary to your pull request when you push. Without that CI job, "
-        "run 'schema-migrate summary' and paste its output."
+        "run 'schema-ops summary' and paste its output."
     )
     order = " -> ".join(e.value.upper() for e in settings.promotion_order)
-    typer.echo(f"\nPromotion order: {order}. Use 'schema-migrate promote' to move it up.")
+    typer.echo(f"\nPromotion order: {order}. Use 'schema-ops promote' to move it up.")
 
 
 def decide_create_schema(state: State, target: str, schema: str) -> bool:
@@ -411,8 +411,8 @@ def check_promotions(
     if problems:
         raise InvalidInputError(
             f"migrations must go through {order} in sequence. Create the migration in "
-            f"{workspace.settings.first_environment.value.upper()} with 'schema-migrate new', "
-            "apply it there, then use 'schema-migrate promote'"
+            f"{workspace.settings.first_environment.value.upper()} with 'schema-ops new', "
+            "apply it there, then use 'schema-ops promote'"
         )
     typer.echo(f"OK: promotion order {order} was followed")
 
@@ -687,8 +687,8 @@ def _run(
 
 
 def _operator() -> str:
-    """The person behind a run: SCHEMA_MIGRATE_OPERATOR in CI, else the login name."""
-    return os.environ.get("SCHEMA_MIGRATE_OPERATOR") or getpass.getuser()
+    """The person behind a run: SCHEMA_OPS_OPERATOR in CI, else the login name."""
+    return os.environ.get("SCHEMA_OPS_OPERATOR") or getpass.getuser()
 
 
 def _ask_strategy(default: AlterStrategy, allowed: tuple[AlterStrategy, ...] = ()) -> AlterStrategy:

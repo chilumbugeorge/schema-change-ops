@@ -7,8 +7,8 @@ services:
     stdin_open: true
     tty: true
     environment:
-      SCHEMA_MIGRATE_USER: ${SCHEMA_MIGRATE_USER:-}
-      SCHEMA_MIGRATE_PASSWORD: ${SCHEMA_MIGRATE_PASSWORD:-}
+      SCHEMA_OPS_USER: ${SCHEMA_OPS_USER:-}
+      SCHEMA_OPS_PASSWORD: ${SCHEMA_OPS_PASSWORD:-}
     volumes:
       - ./migrations:/workspace/migrations
       - ./config:/workspace/config:ro

@@ -1,7 +1,7 @@
 """Real MySQL and MariaDB servers, started with Testcontainers.
 
 Run with ``uv run pytest -m integration``. Docker must be running. The image matrix can
-be narrowed with SCHEMA_MIGRATE_TEST_IMAGES, e.g. ``mariadb:11.4,mysql:8.4``.
+be narrowed with SCHEMA_OPS_TEST_IMAGES, e.g. ``mariadb:11.4,mysql:8.4``.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from schema_change_ops.execution.ptosc import PtOscExecutor
 from schema_change_ops.service import Workspace
 
 DEFAULT_IMAGES = "mysql:8.0,mysql:8.4,mariadb:10.11,mariadb:11.4"
-IMAGES = os.environ.get("SCHEMA_MIGRATE_TEST_IMAGES", DEFAULT_IMAGES).split(",")
+IMAGES = os.environ.get("SCHEMA_OPS_TEST_IMAGES", DEFAULT_IMAGES).split(",")
 ROOT_PASSWORD = "integration-root-pw"
 CLUSTER = "dba-it-db"
 

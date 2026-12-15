@@ -10,7 +10,7 @@ from typing import Protocol
 from schema_change_ops.domain.models import Environment
 from schema_change_ops.errors import ConfigError
 
-ENV_PREFIX = "SCHEMA_MIGRATE"
+ENV_PREFIX = "SCHEMA_OPS"
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,7 +24,7 @@ class CredentialProvider(Protocol):
 
 
 class EnvironmentCredentialProvider:
-    """Reads ``SCHEMA_MIGRATE_<ENV>_USER`` / ``_PASSWORD``, then the unscoped variables.
+    """Reads ``SCHEMA_OPS_<ENV>_USER`` / ``_PASSWORD``, then the unscoped variables.
 
     Anything still missing is asked for through ``prompt`` when one is supplied, which is
     how interactive use keeps the original "enter username, enter password" experience.

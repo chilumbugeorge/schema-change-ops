@@ -287,7 +287,7 @@ class MigrationService:
                 f"these migrations may not run in {env.value} because they did not come "
                 f"through {previous.value if previous else 'the previous environment'}:\n  - "
                 + "\n  - ".join(violations)
-                + "\nPromote the ticket with 'schema-migrate promote', or pass "
+                + "\nPromote the ticket with 'schema-ops promote', or pass "
                 "--override-gate with a reason for an emergency change"
             )
         return violations

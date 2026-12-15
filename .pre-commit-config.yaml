@@ -44,7 +44,7 @@ repos:
         pass_filenames: false
       - id: inventory
         name: settings and inventory are valid
-        entry: uv run schema-migrate inventory validate
+        entry: uv run schema-ops inventory validate
         language: system
         files: ^(config|migrations)/
         pass_filenames: false

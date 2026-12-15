@@ -2,7 +2,7 @@ name: Migration policy
 
 # Fails a pull request whose added or changed migration files break a lint rule or a
 # governance rule at the severity set for their environment (see `governance` in
-# config/settings.yaml and `schema-migrate policy show`). Like "Promotion order", it has no
+# config/settings.yaml and `schema-ops policy show`). Like "Promotion order", it has no
 # `paths` filter, so it can be a required check without blocking unrelated pull requests.
 
 on:
@@ -39,7 +39,7 @@ jobs:
           fi
           if printf '%s\n' "${files[@]}" | grep -q '^config/'; then
             # Rules or the inventory changed: every migration is checked again.
-            uv run --no-dev schema-migrate policy check
+            uv run --no-dev schema-ops policy check
           else
-            uv run --no-dev schema-migrate policy check -- "${files[@]}"
+            uv run --no-dev schema-ops policy check -- "${files[@]}"
           fi

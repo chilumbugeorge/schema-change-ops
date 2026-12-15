@@ -59,6 +59,34 @@ _SIGNED = {
     exp.DataType.Type.BIGINT,
 }
 _TIMESTAMPS = {exp.DataType.Type.TIMESTAMP, exp.DataType.Type.TIMESTAMPTZ}
+_VARCHARS = {exp.DataType.Type.VARCHAR, exp.DataType.Type.NVARCHAR}
+_ENUMS = {exp.DataType.Type.ENUM, exp.DataType.Type.SET}
+_STRINGS = {
+    exp.DataType.Type.CHAR,
+    exp.DataType.Type.NCHAR,
+    exp.DataType.Type.VARCHAR,
+    exp.DataType.Type.NVARCHAR,
+}
+# CHAR(36) holds a formatted UUID, CHAR(32) one without dashes.
+_UUID_TEXT_LENGTHS = {32, 36}
+
+# MariaDB and MySQL forms sqlglot does not read. They are rewritten to an equivalent it
+# does read, only for parsing; the migration itself is never changed.
+_SPATIAL = re.compile(
+    r"\b(?:POINT|LINESTRING|POLYGON|MULTIPOINT|MULTILINESTRING|MULTIPOLYGON|"
+    r"GEOMETRYCOLLECTION|GEOMCOLLECTION)\b(?!\s*\()",
+    re.IGNORECASE,
+)
+_INET = re.compile(r"\bINET[46]\b", re.IGNORECASE)
+_PERSISTENT = re.compile(r"\bPERSISTENT\b", re.IGNORECASE)
+_COMPRESSED = re.compile(r"(=\s*)?\bCOMPRESSED\b", re.IGNORECASE)
+
+
+def _parseable(text: str) -> str:
+    text = _SPATIAL.sub("GEOMETRY", text)
+    text = _INET.sub("VARBINARY(16)", text)
+    text = _PERSISTENT.sub("STORED", text)
+    return _COMPRESSED.sub(lambda m: m.group(0) if m.group(1) else "", text)
 
 
 def syntax_hits(statement: Statement) -> list[Hit]:
@@ -76,7 +104,7 @@ def syntax_hits(statement: Statement) -> list[Hit]:
         ]
     if statement.kind in _STRICT_PARSE:
         try:
-            sqlglot.parse_one(statement.text, read="mysql")
+            sqlglot.parse_one(_parseable(statement.text), read="mysql")
         except (ParseError, TokenError) as exc:
             reason = str(exc).splitlines()[0]
             return [Hit("syntax", f"the statement does not parse: {reason}")]
@@ -92,7 +120,7 @@ def parse(statement: Statement) -> exp.Expr | None:
     }:
         return None
     try:
-        tree = sqlglot.parse_one(statement.text, read="mysql")
+        tree = sqlglot.parse_one(_parseable(statement.text), read="mysql")
     except (ParseError, TokenError):
         return None
     if tree is None or isinstance(tree, exp.Command):
@@ -165,8 +193,17 @@ def _create(tree: exp.Create, governance: GovernanceSettings, naming: re.Pattern
                 "clustering all need one",
             )
         )
+    primary = {
+        name.name.lower()
+        for key in schema.expressions
+        if isinstance(key, exp.PrimaryKey)
+        for name in key.expressions
+        if isinstance(name, exp.Identifier | exp.Column)
+    }
     for column in columns:
         hits += _column_hits(column, governance, naming, adding=False)
+        if column.name.lower() in primary:
+            hits += _uuid_key_hits(column)
     hits += _key_hits(schema.expressions, naming)
     return hits
 
@@ -217,6 +254,7 @@ def _column_hits(
                 f"column '{name}' is TIMESTAMP, which ends in 2038; consider DATETIME",
             )
         )
+    hits += _standards_hits(column, governance)
     if any(isinstance(c, exp.AutoIncrementColumnConstraint) for c in constraints) and (
         dtype in _SMALL_INTEGERS or dtype in _SIGNED
     ):
@@ -259,17 +297,65 @@ def _column_hits(
     return hits
 
 
+def _standards_hits(column: exp.ColumnDef, governance: GovernanceSettings) -> list[Hit]:
+    """Database standards: column widths and types the DBA team steers away from."""
+    hits: list[Hit] = []
+    name = column.name
+    kind = column.args.get("kind")
+    dtype = kind.this if isinstance(kind, exp.DataType) else None
+    constraints = list(_constraints(column))
+    params = kind.expressions if isinstance(kind, exp.DataType) else []
+    length = _length(params[0]) if params else None
+    if dtype in _VARCHARS and length is not None and length > governance.max_varchar_length:
+        hits.append(
+            Hit(
+                "wide-varchar",
+                f"column '{name}' is VARCHAR({length}); above {governance.max_varchar_length} "
+                "it needs a 2-byte length, sorts and temporary tables reserve the full width, "
+                "and it may not fit in an index; use a narrower VARCHAR or TEXT",
+            )
+        )
+    if dtype in _ENUMS:
+        hits.append(
+            Hit(
+                "enum-type",
+                f"column '{name}' is {dtype.value}; changing its values needs an ALTER (only "
+                "appending is instant) and it sorts by position, not text; use a lookup table "
+                "or a small integer or VARCHAR",
+            )
+        )
+    if any(isinstance(c, exp.PrimaryKeyColumnConstraint) for c in constraints):
+        hits += _uuid_key_hits(column)
+    if any(isinstance(c, exp.ComputedColumnConstraint) for c in constraints):
+        hits.append(
+            Hit(
+                "generated-column",
+                f"column '{name}' is a generated (virtual or stored) column; adding one rebuilds "
+                "the table when STORED, its expression is hard to change later, and pt-osc and "
+                "replication have edge cases with it",
+            )
+        )
+    if any(isinstance(c, exp.CheckColumnConstraint) for c in constraints):
+        hits.append(Hit("check-constraint", _CHECK_MESSAGE))
+    return hits
+
+
 def _key_hits(expressions: list[exp.Expression], naming: re.Pattern[str]) -> list[Hit]:
     hits: list[Hit] = []
     for node in expressions:
         for key in node.find_all(exp.IndexColumnConstraint, exp.UniqueColumnConstraint):
             if isinstance(key.parent, exp.ColumnConstraint):
                 continue  # an inline UNIQUE on a column is named after the column
-            name = key.this.name if isinstance(key.this, exp.Identifier) else ""
+            target = key.this
+            if isinstance(target, exp.Schema):  # UNIQUE KEY name (columns)
+                target = target.this
+            name = target.name if isinstance(target, exp.Identifier) else ""
             if not name:
                 hits.append(Hit("naming", "an index has no name; name every index"))
             elif not naming.fullmatch(name):
                 hits.append(Hit("naming", f"index name '{name}' does not match {naming.pattern}"))
+        if not isinstance(node, exp.ColumnDef) and node.find(exp.CheckColumnConstraint):
+            hits.append(Hit("check-constraint", _CHECK_MESSAGE))
         if node.find(exp.ForeignKey) is not None:
             hits.append(
                 Hit(
@@ -279,6 +365,45 @@ def _key_hits(expressions: list[exp.Expression], naming: re.Pattern[str]) -> lis
                 )
             )
     return hits
+
+
+_CHECK_MESSAGE = (
+    "CHECK constraints reject writes at the database with errors the application rarely "
+    "handles, and MySQL and MariaDB differ in when they apply them; validate in the application"
+)
+
+
+def _length(param: exp.Expression) -> int | None:
+    value = param.this if isinstance(param, exp.DataTypeParam) else param
+    text = value.name if isinstance(value, exp.Expression) else str(value)
+    return int(text) if text.isdigit() else None
+
+
+def _uuid_key_hits(column: exp.ColumnDef) -> list[Hit]:
+    kind = column.args.get("kind")
+    if not isinstance(kind, exp.DataType):
+        return []
+    dtype = kind.this
+    length = _length(kind.expressions[0]) if kind.expressions else None
+    uuid_default = any(
+        isinstance(c, exp.DefaultColumnConstraint) and c.find(exp.Uuid) is not None
+        for c in _constraints(column)
+    )
+    looks_like_uuid = (
+        dtype is exp.DataType.Type.UUID
+        or (dtype in _STRINGS and length in _UUID_TEXT_LENGTHS)
+        or uuid_default
+    )
+    if not looks_like_uuid:
+        return []
+    return [
+        Hit(
+            "uuid-primary-key",
+            f"primary key '{column.name}' looks like a UUID; random keys scatter inserts across "
+            "the InnoDB clustered index and every secondary index stores the wide key; use "
+            "BIGINT UNSIGNED AUTO_INCREMENT and keep the UUID in a UNIQUE column",
+        )
+    ]
 
 
 def _charset_hits(

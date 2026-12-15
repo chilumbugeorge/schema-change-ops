@@ -57,6 +57,11 @@ class PtOscPolicy(_Model):
     version_check: bool = False
     timeout_seconds: int | None = Field(default=None, ge=1)
     extra_args: tuple[str, ...] = ()
+    # Before a run that may use pt-osc, the tool reports each table's size and warns when
+    # one is at least this many GiB. null turns the size check off. It never blocks a run.
+    table_size_warning_gb: float | None = Field(default=10.0, ge=0)
+    # Free disk to ask for, as a multiple of the table size: the copy plus its binlog rows.
+    free_space_factor: float = Field(default=2.0, ge=1.0)
 
 
 class FleetPolicy(_Model):

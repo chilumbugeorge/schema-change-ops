@@ -33,6 +33,9 @@ class FakeServer:
     instant_error: tuple[int, str] | None = None
     schemas: set[str] = field(default_factory=set)
     history: list[dict[str, Any]] = field(default_factory=list)
+    # (schema, table) -> data + index bytes, as information_schema.TABLES reports it.
+    table_sizes: dict[tuple[str, str], int] = field(default_factory=dict)
+    stats_expiry_disabled: bool = False
 
 
 class FakeDatabase:
@@ -55,6 +58,13 @@ class FakeDatabase:
             return [{"acquired": 0 if server.locked else 1}]
         if "RELEASE_LOCK" in sql:
             return [{"released": 1}]
+        if "information_schema.TABLES" in sql:
+            wanted = set(zip(params[::2], params[1::2], strict=True))
+            return [
+                {"table_schema": schema, "table_name": table, "size": size}
+                for (schema, table), size in server.table_sizes.items()
+                if (schema, table) in wanted
+            ]
         if "information_schema.COLUMNS" in sql:
             return [{"name": name} for name in server.columns]
         if sql.startswith("SELECT * FROM `percona`.`SCHEMA_CHANGELOG`"):
@@ -69,6 +79,9 @@ class FakeDatabase:
         if "`percona`" in sql:
             self._metadata(sql, params)
             return 1
+        if sql.startswith("SET SESSION information_schema_stats_expiry"):
+            server.stats_expiry_disabled = True
+            return 0
         if sql.startswith("SET SESSION lock_wait_timeout"):
             server.lock_wait_timeout = int(str(params[0]))
             server.lock_wait_timeouts.append(server.lock_wait_timeout)

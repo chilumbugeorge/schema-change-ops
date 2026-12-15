@@ -12,7 +12,13 @@ from schema_change_ops.config.inventory import Cluster, ResolvedEndpoint, resolv
 from schema_change_ops.config.settings import Settings
 from schema_change_ops.db.changelog import Audit, Changelog, ChangelogRecord, ChangelogStatus
 from schema_change_ops.db.connection import Connector, Database, error_code
-from schema_change_ops.domain.models import AlterStrategy, Environment, Migration, checksum_text
+from schema_change_ops.domain.models import (
+    AlterStrategy,
+    Engine,
+    Environment,
+    Migration,
+    checksum_text,
+)
 from schema_change_ops.errors import ExecutionError, SchemaOpsError
 from schema_change_ops.execution.plan import (
     MigrationPlan,
@@ -32,6 +38,7 @@ from schema_change_ops.safety.checks import (
     advisory_lock,
     check_engine,
     check_replica_lag,
+    check_table_size,
     check_writable_primary,
 )
 from schema_change_ops.sql.statements import Statement
@@ -200,7 +207,7 @@ class ClusterMigrator:
             if self._checks_failed(result):
                 return
             with advisory_lock(db, self._settings.lock_name):
-                self._migrate(db, env, endpoint, plans, options, result)
+                self._migrate(db, env, endpoint, plans, options, result, cluster.engine)
         finally:
             db.close()
 
@@ -219,6 +226,7 @@ class ClusterMigrator:
         plans: list[MigrationPlan],
         options: ApplyOptions,
         result: ClusterResult,
+        cluster_engine: Engine,
     ) -> None:
         env_settings = self._settings.environment(env)
         changelog = Changelog(db, self._settings.metadata_database)
@@ -259,6 +267,8 @@ class ClusterMigrator:
             if self._checks_failed(result):
                 return
 
+        self._report_table_sizes(db, cluster_engine, endpoint, [plan for plan, _ in todo], result)
+
         if options.dry_run:
             for plan, record in todo:
                 resume = self._resume_point(plan, record)
@@ -298,6 +308,50 @@ class ClusterMigrator:
                     )
                 return
         result.status = ClusterStatus.SUCCEEDED
+
+    def _report_table_sizes(
+        self,
+        db: Database,
+        engine: Engine,
+        endpoint: ResolvedEndpoint,
+        plans: list[MigrationPlan],
+        result: ClusterResult,
+    ) -> None:
+        """Add the size of the tables pt-osc may rebuild to the checks. It never blocks."""
+        check = self._table_size_check(db, engine, plans)
+        if check is None:
+            return
+        result.checks.append(check)
+        if check.warning:
+            logger.warning(
+                "large table for pt-osc; check free disk",
+                extra={"cluster_host": endpoint.primary, "detail": check.detail},
+            )
+
+    def _table_size_check(
+        self, db: Database, engine: Engine, plans: list[MigrationPlan]
+    ) -> CheckResult | None:
+        """Size of every existing table a pt-osc step may rebuild, or None when none will."""
+        policy = self._settings.pt_osc
+        if policy.table_size_warning_gb is None:
+            return None
+        tables = {
+            (step.schema, step.statement.table): None
+            for plan in plans
+            for step in plan.steps
+            if step.action in {StepAction.PT_OSC, StepAction.INSTANT_OR_PT_OSC}
+            and step.schema
+            and step.statement.table
+        }
+        if not tables:
+            return None
+        return check_table_size(
+            db,
+            engine,
+            list(tables),
+            warn_bytes=int(policy.table_size_warning_gb * 1024**3),
+            space_factor=policy.free_space_factor,
+        )
 
     @staticmethod
     def _resume_point(plan: MigrationPlan, record: ChangelogRecord | None) -> int:

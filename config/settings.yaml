@@ -51,6 +51,11 @@ pt_osc:
   analyze_before_swap: false
   check_replication_filters: false
   version_check: false
+  # Before an ALTER that may go to pt-osc, plan and apply show each table's size and the
+  # free disk it needs (size x free_space_factor). A table at least this many GiB gets a
+  # WARNING. Advisory only, never blocks. null turns the check off.
+  table_size_warning_gb: 10
+  free_space_factor: 2.0
 
 # How a rollout walks through many clusters.
 fleet:

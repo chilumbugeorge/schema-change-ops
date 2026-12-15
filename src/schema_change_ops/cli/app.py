@@ -166,6 +166,9 @@ def _print_cluster(result: ClusterResult) -> None:
     host = f" ({result.host})" if result.host else ""
     typer.secho(f"{result.cluster}{host}: {result.status.value}", fg=colour)
     for check in result.checks:
+        if check.warning:
+            typer.secho(f"  check {check.name}: WARNING - {check.detail}", fg=typer.colors.YELLOW)
+            continue
         typer.echo(f"  check {check.name}: {'ok' if check.passed else 'FAILED'} - {check.detail}")
     for item in result.files:
         detail = f" - {item.detail}" if item.detail else ""

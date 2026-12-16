@@ -7,4 +7,4 @@ CREATE TABLE tb1(
   id int not null auto_increment,
   name varchar(256) not null,
   sex enum('M','F') not null,
-) Engine = InnoDB;
+) Engine = MyRocks;
